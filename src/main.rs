@@ -553,6 +553,15 @@ Exit codes:
 `--json` prints exactly one JSON object on stdout (errors too: {\"error\", \"exitCode\"}).
 Guide for AI agents: docs/agents.md";
 
+const WORLD_TREE_EXIT_CODES: &str = "\
+Exit codes:
+  0  ok
+  1  error: a bad project file or none, no world folder, an unknown unit id, a unit file that is
+     missing or can't be read, or --out can't be written
+
+`--json` prints exactly one JSON object on stdout (errors too: {\"error\", \"exitCode\"}).
+The form of the text, and the JSON: docs/agents.md, \"World\".";
+
 #[derive(clap::Args)]
 struct WorldCommon {
     /// Project file whose "gate": {"world": "<dir>"} names the world folder. Default:
@@ -777,6 +786,27 @@ enum WorldCmd {
         args: Vec<String>,
         #[command(flatten)]
         common: WorldCommon,
+    },
+    /// What stands in the place, as text: one line an instance, for people, tests and git diff.
+    ///
+    /// Read from the files in this worktree (committed or not): the units, and what the project file
+    /// says itself. No Studio and no serve. An instance has a line when it has a tag or an attribute,
+    /// does something (a prompt, a seat, a light, a text, ..), stands by itself (a unit's root, a part
+    /// in a Folder) or holds one that has; the rest is counted (`-- 96 more`).
+    #[command(after_help = WORLD_TREE_EXIT_CODES)]
+    Tree {
+        /// Unit ids: only these, with the names above them. Default: all, and the project file.
+        units: Vec<String>,
+        /// Write it to this file, and only when it changes. Default: print it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// A line for every instance.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Print a unit file as text (git's textconv for world/**/*.rbxm).
     Textconv { file: PathBuf },
@@ -1450,6 +1480,7 @@ fn world(cmd: WorldCmd) {
             }
             Err(e) => fail(e),
         },
+        WorldCmd::Tree { units, out, all, project, json } => (cli::tree(&project_or_default(project.clone(), *json), units, *all, out.as_deref()), *json),
         WorldCmd::Add { path, id, class, owned, common } => (cli::add(&ctx(common), path, id.as_deref(), class.as_deref(), *owned), common.json),
         WorldCmd::Pull { units, from, place, wait, common } => match from.as_deref() {
             None | Some("copy") => {

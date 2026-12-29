@@ -42,12 +42,33 @@ pub fn game_in(folder: &Path) -> Option<Game> {
     (says(folder, r#"name:"place""#) && says(home, r#"entry:"start.main""#)).then(|| Game { home: home.to_path_buf(), name: name.to_string() })
 }
 
-/// For a file or folder a project maps and that isn't there: what makes it, when it is the
-/// output of such a game's build.
+/// For a file or folder a project maps and that isn't there: what to do, when it is the output of
+/// such a game's build.
 pub fn unbuilt(missing: &Path) -> Option<String> {
+    // a project read from its own folder names it as `./.out/..`, which doesn't say which game it is
+    let missing = std::path::absolute(missing).ok()?;
     let out = missing.ancestors().find(|p| p.file_name().is_some_and(|n| n == OUT))?;
     let game = game_in(out.parent()?)?;
+    if out.exists() {
+        // also right in the checkout of a land that has just built
+        return Some(format!("the game's last build didn't write it: run `{}` once more, and if it is still missing, the game no longer makes it, so take it out of the project file", game.build()));
+    }
     Some(format!("the game's build writes it: run `{}` in {}", game.build(), game.home.display()))
+}
+
+/// For a land that runs no build (`source`: what decided that, as in `land::Build`): why nothing of
+/// the game would land, and what to do. None: not such a game, or its output is there.
+pub fn no_build(project_folder: &Path, source: &str) -> Option<String> {
+    let game = game_in(project_folder)?;
+    if project_folder.join(OUT).exists() {
+        return None;
+    }
+    let why = match source {
+        "flag" => "--build is empty: leave it out",
+        "project" => "gate.land.build in the project file is empty: take it out",
+        _ => "the package.json beside the project file has no build script: take that file out, or give it one",
+    };
+    Some(format!("nothing was built, and this game's Luau comes from its build (`{}`). {why}, then land again", game.build()))
 }
 
 /// Err: there is no `blood` on this process's PATH, and what to do.
@@ -147,6 +168,27 @@ mod tests {
         // a file of the game itself, or another project's missing output
         assert_eq!(unbuilt(&d.join("games/harbour/models/Hud.model.json")), None);
         assert_eq!(unbuilt(&d.join("out/shared")), None);
+        // built, and still not there: the same build again isn't all there is to say
+        write(&d, "games/harbour/.out/Blood/init.luau", "");
+        let why = unbuilt(&d.join("games/harbour/.out/Shop.model.json")).unwrap();
+        assert!(why.contains("still missing") && why.contains("project file"), "{why}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_land_without_a_build_says_why_nothing_is_there() {
+        let d = scratch("nobuild");
+        write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
+        write(&d, "games/harbour/package.blood", GAME);
+        let harbour = d.join("games/harbour");
+        for (source, word) in [("flag", "--build is empty"), ("project", "gate.land.build"), ("none", "package.json")] {
+            let why = no_build(&harbour, source).unwrap();
+            assert!(why.contains(word) && why.contains("`blood run -- build harbour`"), "{why}");
+        }
+        assert_eq!(no_build(&d, "none"), None);
+        // somebody keeps the output in git
+        write(&harbour, ".out/Blood/init.luau", "");
+        assert_eq!(no_build(&harbour, "flag"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

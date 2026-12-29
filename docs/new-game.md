@@ -186,7 +186,7 @@ git -C <main worktree> merge --ff-only <task>
 cd games/harbour && gate land                      # builds the game and delivers it
 ```
 
-Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. In `games/harbour`: `gate copy new --id <task>`, `gate studio up <task> --wait`, and after each `blood run -- build` a `gate push`.
+Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. Build first: `blood run -- build` at the top of the repo. Then in `games/harbour`: `gate copy new --id <task>` and `gate studio up <task> --wait`, and a `gate push` after each further build.
 
 `<task>` is 1-40 lowercase letters, digits and `-`, starting and ending with a letter or digit, and not starting with `test-` (gate keeps those for `gate test`).
 

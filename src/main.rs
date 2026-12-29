@@ -1563,7 +1563,8 @@ fn world(cmd: WorldCmd) {
     if json_mode {
         println!("{}", out.v);
     } else if out.code == 0 {
-        print!("{}", out.text);
+        // whoever reads a long text with `head` closes the pipe early: no reason to stop with a panic
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), out.text.as_bytes());
     } else {
         eprint!("{}", out.text);
         if !out.text.ends_with('\n') {

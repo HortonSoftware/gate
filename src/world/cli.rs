@@ -40,9 +40,11 @@ pub fn tree(project: &Path, units: &[String], all: bool, file: Option<&Path>) ->
         Ok(o) => o,
         Err(e) => return Out::err(1, e),
     };
-    let mut text = o.text.clone();
+    let (mut text, mut written) = (o.text.clone(), false);
     if let Some(f) = file {
-        let same = std::fs::read(f).is_ok_and(|b| b == o.text.as_bytes());
+        // git may have checked it out with CRLF
+        let same = std::fs::read_to_string(f).is_ok_and(|t| t.replace("\r\n", "\n") == o.text);
+        written = !same;
         if !same {
             if let Err(e) = std::fs::write(f, &o.text) {
                 return Out::err(1, format!("write {}: {e}; give --out a file in a folder that is there", f.display()));
@@ -51,7 +53,7 @@ pub fn tree(project: &Path, units: &[String], all: bool, file: Option<&Path>) ->
         let how = if same { "is up to date" } else { "written" };
         text = format!("{} {how}: {} instances, {} more only counted\n", f.display(), o.lines, o.left_out);
     }
-    Out { code: 0, v: json!({"units": o.units, "lines": o.lines, "leftOut": o.left_out, "text": o.text, "out": file.map(|f| f.display().to_string()), "exitCode": 0}), text }
+    Out { code: 0, v: json!({"units": o.units, "lines": o.lines, "leftOut": o.left_out, "text": o.text, "out": file.map(|f| f.display().to_string()), "written": written, "exitCode": 0}), text }
 }
 
 /// Where a command runs.

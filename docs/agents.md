@@ -646,15 +646,15 @@ In a model with a `Humanoid` the attachments, the constraints and the values tha
 
 The rest is counted where it stands, one step deeper: `-- 96 more`. `--all` gives every instance a line. What Studio grows by itself (a `ProceduralModel`'s `GeneratedFolder`) is neither written nor counted, nor is what a `$path` maps: that is code and built output.
 
-**A property is written** when it matters to what the thing does or where it is, isn't the class's default, and is one of the values above. A part's `Size` is written always, `CanCollide` when it is false. Looks (colour, material, transparency, fonts, brightness, volume) and bookkeeping (`Anchored`, ids, collision groups) are left out. An attribute of another kind (a `CFrame`, a `UDim2`) and a text over 1,000 characters are named in a comment: `-- not in this text: Offset (CFrame)`.
+**A property is written** when it matters to what the thing does or where it is, isn't the class's default, and is one of the values above. A part's `Size` is written always (of a part in the project file only when it is stated there), `CanCollide` when it is false. Looks (colour, material, transparency, fonts, brightness, volume) and bookkeeping (`Anchored`, ids, collision groups) are left out. An attribute or a property of another kind (a `CFrame`, a `UDim2`, a number without end) and a text over 1,000 characters are named in a comment: `-- not in this text: Offset (CFrame)`.
 
 **A node with a `$path`** has a line for what the project file itself says of it (`$properties`, `$attributes`, a node inside it). Its class is the one that the file or folder gives, as in a push: `Main Script :RunContext="Client"`. When nothing is there yet (output before its build), the class is written as `Instance`, which everything is, and such a comment says why and names the properties: `-- not in this text: its class (out/Main.server.luau isn't there), :RunContext`.
 
 The lists of classes and properties are at the top of `src/world/outline.rs`.
 
-With unit ids (`gate world tree dock`) it writes only these units with the names above them: nothing the project file says, no terrain. `--out` writes the file only when the text changed, and says which it was.
+With unit ids (`gate world tree dock`) it writes only these units with the names above them: nothing the project file says, no terrain. `--out` writes the file only when the text changed (line ends don't count), and says which it was.
 
-`--json`: `{units: [ids], lines, leftOut, text, out, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`. Git keeps no empty folder, so such a game has a `units.json` with `[]` in its world folder.
+`--json`: `{units: [ids], lines, leftOut, text, out, written, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null, and `written` says whether it changed. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`. Git keeps no empty folder, so such a game has a `units.json` with `[]` in its world folder.
 
 ### Built units
 

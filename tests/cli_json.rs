@@ -704,4 +704,5 @@ Workspace :Gravity=60
     std::fs::write(dir.join("default.project.json"), format!(r#"{{"name": "t", "tree": {tree}}}"#)).unwrap();
     let e = error(&[]);
     assert!(e.contains(r#"Add "gate": {"world": "world"}"#), "{e}");
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -342,9 +342,14 @@ impl Item {
     /// written always, since nobody knows by heart how big a new part is.
     fn property(&mut self, name: &str, v: &Variant, size: bool) {
         let enum_name = enum_of(&self.class, name);
-        let Some(t) = (if size { say_size(v) } else { say(v, enum_name) }) else { return };
         // without a default nobody can tell whether it says anything
         let default = db().classes.get(self.class.as_str()).and_then(|c| db().find_default_property(c, name));
+        let Some(t) = (if size { say_size(v) } else { say(v, enum_name) }) else {
+            if default.is_some_and(|d| d != v) {
+                self.unsaid.push(format!(":{name} ({:?})", v.ty()));
+            }
+            return;
+        };
         if !size && default.is_none_or(|d| say(d, enum_name).as_ref() == Some(&t)) {
             return;
         }

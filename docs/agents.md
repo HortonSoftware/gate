@@ -607,7 +607,7 @@ Parts, models and other instances (not scripts; a service's own values, like `Li
 
 ### The place as text
 
-`gate world tree` writes what stands in the place with one instance a line, read from the files of the worktree (committed or not): every unit, and what the project file says itself. It needs no copy, no serve and no Studio, so it runs anywhere. A person or an agent reads there what the place holds, a script or a test outside Studio can load it, and kept in git beside the project file (`gate world tree --out place.txt`, again after each `gate world pull`) its `git diff` says what a change to a unit did to the place.
+`gate world tree` writes what stands in the place with one instance a line, read from the files of the worktree (committed or not): every unit, and what the project file says itself. What neither holds isn't in it, and isn't counted either: what people built live in the shared place, and what you built in a copy and didn't pull. Look into a copy, or the shared place, for that before you build where the text has nothing. The command needs no copy, no serve and no Studio, so it runs anywhere. A person or an agent reads there what the place holds, a script or a test outside Studio can load it, and kept in git beside the project file (`gate world tree --out place.txt`, again after each `gate world pull`) its `git diff` says what a change to a unit did to the place.
 
 ```
 -- what stands in the place, written by gate world tree
@@ -638,7 +638,7 @@ Workspace :Gravity=60
 
 - has a tag or an attribute (gate's own marks don't count, nor do Roblox's own `RBX..` and the geometry lint's `IntentionalFloat` and `IntentionalOverlap`; they are never written),
 - is of a class that does something: a prompt, a seat, a light, a sound, a constraint, a spawn, a text or a button, an emitter, a value, a script, and every class that isn't known to be only a shape, a look or a holder,
-- stands by itself: a unit's root, and a part right in a service or a Folder, where people keep named spots. In a unit's Folder a part that nobody can see or bump into always is one. Any other there is only counted when it is one of many with the same name, or when nothing can bump into it or touch it (`CanCollide` and `CanTouch` off): then it is there to be looked at,
+- stands by itself: a unit's root, and a part right in a service or a Folder, where people keep named spots. In a unit's Folder a part that nobody can see or bump into always is one. Of the others there the first of each name has a line, and the rest of that name are only counted. So is a part that nothing can bump into or touch (`CanCollide` and `CanTouch` off), whatever its name: it is there to be looked at. A tag gives any of them a line,
 - is an attachment that nothing in the unit is tied to, a named spot too,
 - or holds one of these.
 
@@ -648,11 +648,13 @@ The rest is counted where it stands, one step deeper: `-- 96 more`. `--all` give
 
 **A property is written** when it matters to what the thing does or where it is, isn't the class's default, and is one of the values above. A part's `Size` is written always, `CanCollide` when it is false. Looks (colour, material, transparency, fonts, brightness, volume) and bookkeeping (`Anchored`, ids, collision groups) are left out. An attribute of another kind (a `CFrame`, a `UDim2`) and a text over 1,000 characters are named in a comment: `-- not in this text: Offset (CFrame)`.
 
+**A node with a `$path`** has a line for what the project file itself says of it (`$properties`, `$attributes`, a node inside it). Its class is the one that the file or folder gives, as in a push: `Main Script :RunContext="Client"`. When nothing is there yet (output before its build), the class is written as `Instance`, which everything is, and such a comment says why and names the properties: `-- not in this text: its class (out/Main.server.luau isn't there), :RunContext`.
+
 The lists of classes and properties are at the top of `src/world/outline.rs`.
 
 With unit ids (`gate world tree dock`) it writes only these units with the names above them: nothing the project file says, no terrain. `--out` writes the file only when the text changed, and says which it was.
 
-`--json`: `{units: [ids], lines, leftOut, text, out, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file that is missing or can't be read, and a project without a world folder.
+`--json`: `{units: [ids], lines, leftOut, text, out, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`.
 
 ### Built units
 

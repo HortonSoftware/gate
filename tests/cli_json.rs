@@ -688,6 +688,13 @@ Workspace :Gravity=60
     };
     let e = error(&["harbour"]);
     assert!(e.contains("no unit harbour") && e.contains("buoy, dock"), "{e}");
+    // the world folder is gone: the text that is there stays
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::rename(dir.join("world"), dir.join("elsewhere")).unwrap();
+    let e = error(&["--out", "place.txt"]);
+    assert!(e.contains("gate.world") && e.contains("isn't there"), "{e}");
+    assert!(std::fs::read(&file).unwrap() == kept, "place.txt was written");
+    std::fs::rename(dir.join("elsewhere"), dir.join("world")).unwrap();
     std::fs::write(dir.join("world/units/buoy.rbxm"), "not a model").unwrap();
     let e = error(&[]);
     assert!(e.contains("buoy.rbxm can't be read") && e.contains("gate world pull buoy"), "{e}");

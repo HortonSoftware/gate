@@ -11,9 +11,10 @@
 //! ```
 //!
 //! It is read off the files of the worktree: the units, and what the project file says itself (not
-//! what a `$path` maps: that is code and built output). No Studio, no serve, no git. Test tools read
-//! this text, so its form is fixed (`docs/agents.md`, "The place as text", has it whole): `Name Class`, `#Tag`,
-//! `@x,y,z`, `:Property=value`, `Attribute=value`, two spaces for each step down, `--` for a comment.
+//! what a `$path` maps: that is code and built output, and gives a node no more than its class). No
+//! Studio, no serve, no git. Test tools read this text, so its form is fixed (`docs/agents.md`, "The
+//! place as text", has it whole): `Name Class`, `#Tag`, `@x,y,z`, `:Property=value`,
+//! `Attribute=value`, two spaces for each step down, `--` for a comment.
 //!
 //! A place has thousands of parts, and a person wants to read this in a minute. So an instance gets a
 //! line only for a reason ([`QUIET`], [`LOUD`], [`reasons`]), a property only when it matters ([`ONLY`],
@@ -24,13 +25,13 @@ use super::files::{split_path, UnitDecl, World};
 use super::text::enum_of;
 use super::tree::{db, Tree};
 use super::{value, GATE_ID, GATE_UNIT};
-use crate::props;
+use crate::{project, props};
 use rbx_dom_weak::types::{CFrame, Matrix3, Variant, VariantType, Vector3};
 use rbx_reflection::{ClassDescriptor, DataType, PropertyDescriptor, PropertyKind, Scriptability};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Classes that are only a shape, a look or a holder, each with everything that is a kind of it:
 /// what they are is no reason for a line. Going up from an instance's own class, the nearest one
@@ -186,7 +187,17 @@ pub fn read(project_file: &Path, ids: &[String], all: bool) -> Result<Outline, S
     let file = project_file.display();
     let text = std::fs::read_to_string(project_file).map_err(|e| format!("read {file}: {e}"))?;
     let project: ProjectFile = serde_json::from_str(&text).map_err(|e| format!("{file} isn't a project gate can read: {e}; fix it there"))?;
+    // a slip in its name, or a file that is gone, would read as a place with nothing in it
+    if !world.dir.is_dir() {
+        return Err(format!(
+            "{file}: the folder that gate.world names, {}, isn't there. Fix the name, or take the folder from main; in a new game the first gate world add <path> (e.g. Workspace.Map.Harbor) makes it",
+            world.dir.display()
+        ));
+    }
     let declared = world.load_units()?;
+    if !world.units_file().exists() && world.has_unit_files() {
+        return Err(format!("{} is missing, but its units' files are there: take it from main, or declare each unit again (gate world add <path>)", world.units_file().display()));
+    }
     if let Some(id) = ids.iter().find(|id| !declared.iter().any(|u| u.id == **id)) {
         let known: Vec<&str> = declared.iter().map(|u| u.id.as_str()).collect();
         let units = world.units_file();
@@ -196,7 +207,7 @@ pub fn read(project_file: &Path, ids: &[String], all: bool) -> Result<Outline, S
             format!("no unit {id} in {}. It has: {}", units.display(), known.join(", "))
         });
     }
-    let mut place = Place::default();
+    let mut place = Place { project_file: project_file.into(), items: vec![] };
     if ids.is_empty() {
         place.project(&project.tree).map_err(|e| format!("{file}: {e}; fix it there"))?;
     }
@@ -218,6 +229,9 @@ pub fn read(project_file: &Path, ids: &[String], all: bool) -> Result<Outline, S
         head.push_str(word);
     }
     head.push('\n');
+    if declared.is_empty() {
+        head.push_str("-- no units yet\n");
+    }
     if ids.is_empty() {
         match super::terrain::Files::of(&world.dir).load_decl()?.boxes().len() {
             0 => {}
@@ -240,8 +254,8 @@ struct ProjectFile {
 #[derive(Default)]
 struct ProjectNode {
     class: Option<String>,
-    /// It has a `$path`.
-    mapped: bool,
+    /// Its `$path`, from the project file's folder.
+    path: Option<String>,
     properties: Map<String, Value>,
     attributes: Map<String, Value>,
     children: Vec<(String, ProjectNode)>,
@@ -262,9 +276,12 @@ impl<'de> Deserialize<'de> for ProjectNode {
                         "$className" => n.class = Some(map.next_value()?),
                         "$properties" => n.properties = map.next_value()?,
                         "$attributes" => n.attributes = map.next_value()?,
+                        "$path" => {
+                            let v: Value = map.next_value()?;
+                            n.path = v.as_str().or_else(|| v.get("optional")?.as_str()).map(String::from);
+                        }
                         k if k.starts_with('$') => {
                             map.next_value::<IgnoredAny>()?;
-                            n.mapped |= k == "$path";
                         }
                         _ => n.children.push((key, map.next_value()?)),
                     }
@@ -276,18 +293,11 @@ impl<'de> Deserialize<'de> for ProjectNode {
     }
 }
 
-/// The class of the project's node at a name, as `crate::project` has it: what it says, else at the
-/// top the service of that name, below it a Folder.
-fn class_of(node: Option<&ProjectNode>, name: &str, top: bool) -> String {
-    let said = node.and_then(|n| n.class.clone());
-    said.unwrap_or_else(|| if top { name.into() } else { "Folder".into() })
-}
-
 impl ProjectNode {
     /// Whether the project file says something of it itself. A `$path` doesn't, nor does a holder that
     /// is only there for one.
     fn says(&self) -> bool {
-        let itself = || !self.mapped && (self.children.is_empty() || self.class.as_deref().is_some_and(does_something));
+        let itself = || self.path.is_none() && (self.children.is_empty() || self.class.as_deref().is_some_and(does_something));
         !self.properties.is_empty() || !self.attributes.is_empty() || self.children.iter().any(|(_, c)| c.says()) || itself()
     }
 }
@@ -373,8 +383,12 @@ impl Item {
 /// Every instance, parents before their children, so an index is also an order to work in.
 #[derive(Default)]
 struct Place {
+    project_file: PathBuf,
     items: Vec<Item>,
 }
+
+/// The class of a node whose `$path` leads to nothing yet: every instance is one, so it claims nothing.
+const UNKNOWN: &str = "Instance";
 
 impl Place {
     fn add(&mut self, parent: Option<usize>, item: Item) -> usize {
@@ -395,12 +409,29 @@ impl Place {
         Ok(())
     }
 
+    /// The instance of the project's node at a name. Its class is the one that `crate::project` has: at
+    /// the top the service of that name, below it what the file or folder behind its `$path` is, or what
+    /// it says, else a Folder.
+    fn instance(&self, node: Option<&ProjectNode>, name: &str, top: bool) -> Item {
+        let mut item = Item { name: name.into(), ..Item::default() };
+        let said = node.and_then(|n| n.class.as_deref());
+        let Some(path) = node.and_then(|n| n.path.as_deref()).filter(|_| !top) else {
+            item.class = said.unwrap_or(if top { name } else { "Folder" }).into();
+            return item;
+        };
+        item.class = project::class_behind(&self.project_file, name, path, said).unwrap_or_else(|| said.unwrap_or(UNKNOWN).into());
+        if item.class == UNKNOWN {
+            let why = if self.project_file.with_file_name(path).exists() { "gives none" } else { "isn't there" };
+            item.unsaid.push(format!("its class ({path} {why})"));
+        }
+        item
+    }
+
     fn node(&mut self, parent: Option<usize>, name: &str, node: &ProjectNode, path: &str) -> Result<(), String> {
         if !node.says() {
             return Ok(());
         }
-        let mut item = Item { name: name.into(), class: class_of(Some(node), name, parent.is_none()), ..Item::default() };
-        let part = is_part(&item.class);
+        let mut item = self.instance(Some(node), name, parent.is_none());
         for (key, v) in &node.properties {
             let wrong = |e: String| format!("{path}: {e}");
             match key.as_str() {
@@ -415,30 +446,14 @@ impl Place {
                     let (_, tagged) = props::property(&item.class, key, v).map_err(wrong)?;
                     item.tags = tagged["v"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
                 }
-                "CFrame" | "Position" | "Orientation" if part => {
-                    let (_, tagged) = props::stated(&item.class, key, v).map_err(wrong)?;
-                    match value::decode(&tagged, None, &|_| None) {
-                        Some(Variant::CFrame(c)) => (item.at, item.turned) = (Some(spot(&c)), degrees(&c.orientation)),
-                        Some(Variant::Vector3(p)) if key == "Position" => item.at = Some(three(&p, 3)),
-                        Some(Variant::Vector3(p)) => item.turned = three(&p, 2),
-                        _ => {}
-                    }
-                }
                 _ => {
-                    // a look with a value that gate can't read is no reason to stop here
-                    let known = declared(&item.class, key);
-                    if known.is_some_and(|(owner, p)| !matters(owner, p)) {
-                        continue;
+                    let Err(e) = item.given(key, v) else { continue };
+                    if node.path.is_none() || parent.is_none() {
+                        return Err(wrong(e));
                     }
-                    let (key, tagged) = props::stated(&item.class, key, v).map_err(wrong)?;
-                    let like = match known.map(|(_, p)| &p.data_type) {
-                        Some(DataType::Value(VariantType::Float32)) => Variant::Float32(0.0),
-                        Some(DataType::Value(VariantType::Int64)) => Variant::Int64(0),
-                        _ => Variant::Bool(false),
-                    };
-                    if let Some(v) = value::decode(&tagged, Some(&like), &|_| None) {
-                        item.property(&key, &v, part && key == "Size");
-                    }
+                    // a file says which class it is, and that one may not be built yet, or be older than
+                    // the project file: the project file has nothing to fix then
+                    item.unsaid.push(if item.class == UNKNOWN { format!(":{key}") } else { format!(":{key} ({e})") });
                 }
             }
         }
@@ -448,8 +463,8 @@ impl Place {
         }
         item.attrs.sort();
         item.props.sort();
-        let alone = parent.is_none_or(|p| self.items[p].parent.is_none() || self.items[p].class == "Folder");
-        item.line = item.tagged() || does_something(&item.class) || (part && alone);
+        let alone = parent.is_none_or(|p| self.items[p].parent.is_none() || ["Folder", UNKNOWN].contains(&self.items[p].class.as_str()));
+        item.line = item.tagged() || does_something(&item.class) || (is_part(&item.class) && alone);
         let i = self.add(parent, item);
         for (name, child) in &node.children {
             self.node(Some(i), name, child, &format!("{path}.{name}"))?;
@@ -459,8 +474,7 @@ impl Place {
 
     // ---- the units ----
 
-    /// The instance at `names`, made when nothing is there yet: its class is what the project file
-    /// says, else a Folder.
+    /// The instance at `names`, made when nothing is there yet.
     fn parents(&mut self, names: &[String], tree: &ProjectNode) -> Option<usize> {
         let mut at: Option<usize> = None;
         let mut node = Some(tree);
@@ -468,7 +482,8 @@ impl Place {
             node = node.and_then(|n| n.children.iter().find(|(k, _)| k == name)).map(|(_, n)| n);
             let there = self.items.iter().position(|x| x.parent == at && !x.unit && x.name == *name);
             at = Some(there.unwrap_or_else(|| {
-                self.add(at, Item { name: name.clone(), class: class_of(node, name, at.is_none()), ..Item::default() })
+                let item = self.instance(node, name, at.is_none());
+                self.add(at, item)
             }));
         }
         at
@@ -565,6 +580,36 @@ impl Item {
             self.attribute(name, &v);
         }
     }
+
+    /// A property from the project file.
+    fn given(&mut self, key: &str, v: &Value) -> Result<(), String> {
+        let part = is_part(&self.class);
+        if part && matches!(key, "CFrame" | "Position" | "Orientation") {
+            let (_, tagged) = props::stated(&self.class, key, v)?;
+            match value::decode(&tagged, None, &|_| None) {
+                Some(Variant::CFrame(c)) => (self.at, self.turned) = (Some(spot(&c)), degrees(&c.orientation)),
+                Some(Variant::Vector3(p)) if key == "Position" => self.at = Some(three(&p, 3)),
+                Some(Variant::Vector3(p)) => self.turned = three(&p, 2),
+                _ => {}
+            }
+            return Ok(());
+        }
+        // a look with a value that gate can't read is no reason to stop here
+        let known = declared(&self.class, key);
+        if known.is_some_and(|(owner, p)| !matters(owner, p)) {
+            return Ok(());
+        }
+        let (key, tagged) = props::stated(&self.class, key, v)?;
+        let like = match known.map(|(_, p)| &p.data_type) {
+            Some(DataType::Value(VariantType::Float32)) => Variant::Float32(0.0),
+            Some(DataType::Value(VariantType::Int64)) => Variant::Int64(0),
+            _ => Variant::Bool(false),
+        };
+        if let Some(v) = value::decode(&tagged, Some(&like), &|_| None) {
+            self.property(&key, &v, part && key == "Size");
+        }
+        Ok(())
+    }
 }
 
 // ---- which instances, which properties ----
@@ -616,15 +661,11 @@ fn reasons(tree: &Tree) -> Vec<bool> {
     let nodes = &tree.nodes;
     // the attachments that something in the unit is tied to; an ObjectValue only names one
     let mut tied: HashSet<usize> = HashSet::new();
-    let mut same_name: HashMap<(usize, &str), usize> = HashMap::new();
-    for n in nodes {
-        if n.class != "ObjectValue" {
-            tied.extend(n.props.values().filter_map(|v| if let Variant::Ref(r) = v { tree.node_of_ref(r) } else { None }));
-        }
-        if let Some(p) = n.parent {
-            *same_name.entry((p, &n.name)).or_default() += 1;
-        }
+    for n in nodes.iter().filter(|n| n.class != "ObjectValue") {
+        tied.extend(n.props.values().filter_map(|v| if let Variant::Ref(r) = v { tree.node_of_ref(r) } else { None }));
     }
+    // the names that a part of each Folder has a line for
+    let mut named: HashSet<(usize, &str)> = HashSet::new();
     // inside a model that a Humanoid moves, attachments and constraints are its bones
     let mut body = vec![false; nodes.len()];
     let mut out = vec![false; nodes.len()];
@@ -638,13 +679,14 @@ fn reasons(tree: &Tree) -> Vec<bool> {
             !(body[i] && SCALES.contains(&n.name.as_str()))
         } else {
             // people keep named spots as parts in a Folder. One that nobody can see or bump into is
-            // there for nothing else. Any other is a shape when it is one of many with the same name,
-            // and a look when nothing can bump into it or touch it
+            // there for nothing else. One that nothing can bump into or touch is a look. Of the others
+            // the first of each name has a line and the rest of that name are shapes: a name keeps its
+            // line however many more there come to be
             let folder = n.parent.filter(|p| nodes[*p].class == "Folder" && is_part(&n.class));
             let off = |k: &str| matches!(n.props.get(k), Some(Variant::Bool(false)));
             let unseen = matches!(n.props.get("Transparency"), Some(Variant::Float32(t)) if *t >= 1.0);
-            let own_name = |p: usize| same_name[&(p, n.name.as_str())] == 1;
-            folder.is_some_and(|p| (unseen && off("CanCollide")) || (own_name(p) && !(off("CanCollide") && off("CanTouch"))))
+            let look = off("CanCollide") && off("CanTouch");
+            folder.is_some_and(|p| (unseen && off("CanCollide")) || (!look && named.insert((p, &n.name))))
         };
     }
     out
@@ -840,14 +882,35 @@ mod tests {
         t
     }
 
-    /// A unit as its file gives it: written as an rbxm and read back.
-    fn unit(root: InstanceBuilder) -> Tree {
+    fn rbxm(root: InstanceBuilder) -> Vec<u8> {
         let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
         let top = dom.root_ref();
         let r = dom.insert(top, root);
         let mut b = vec![];
         rbx_binary::to_writer(&mut b, &dom, &[r]).unwrap();
-        Tree::read(&b).unwrap()
+        b
+    }
+
+    /// A unit as its file gives it: written as an rbxm and read back.
+    fn unit(root: InstanceBuilder) -> Tree {
+        Tree::read(&rbxm(root)).unwrap()
+    }
+
+    /// A project on disk, fresh for each test: its tree, one unit (`u`) and other files as (path, text).
+    /// Gives its project file.
+    fn on_disk(name: &str, tree: &str, path: &str, root: InstanceBuilder, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("gate-outline-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let write = |rel: &str, b: &[u8]| {
+            let f = d.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b).unwrap();
+        };
+        write("default.project.json", format!(r#"{{"gate": {{"world": "world"}}, "tree": {tree}}}"#).as_bytes());
+        write("world/units.json", format!(r#"[{{"id": "u", "path": "{path}", "class": "Model"}}]"#).as_bytes());
+        write("world/units/u.rbxm", &rbxm(root));
+        files.iter().for_each(|(rel, text)| write(rel, text.as_bytes()));
+        d.join("default.project.json")
     }
 
     fn outline(project: &str, units: Vec<(&str, InstanceBuilder)>, all: bool) -> Outline {
@@ -926,7 +989,7 @@ Workspace :AuthorityMode="Server"
                 .with_child(part("Spot", at(1.0, 0.0, 0.0)))
                 .with_child(no_touch(part("Unseen", at(2.0, 0.0, 0.0))).with_property("Transparency", 1.0f32))
                 .with_child(no_touch(part("Unseen", at(2.5, 0.0, 0.0))).with_property("Transparency", 1.0f32))
-                // shapes and looks: one of many, seen or not, and one that nothing can bump into or touch
+                // of many with one name the first, seen or not; one that nothing can bump into or touch is a look
                 .with_child(part("Plank", at(3.0, 0.0, 0.0)))
                 .with_child(part("Plank", at(4.0, 0.0, 0.0)))
                 .with_child(part("Wall", at(3.0, 0.0, 0.0)).with_property("Transparency", 1.0f32))
@@ -940,10 +1003,12 @@ Workspace :AuthorityMode="Server"
   Spot Part @1,0,0 :Size=1,2,3
   Unseen Part @2,0,0 :CanCollide=false :Size=1,2,3
   Unseen Part @2.5,0,0 :CanCollide=false :Size=1,2,3
+  Plank Part @3,0,0 :Size=1,2,3
+  Wall Part @3,0,0 :Size=1,2,3
   Lamp Model @0,0,0
     Bulb Part @0,0,0 :Size=1,2,3
       Glow PointLight
-  -- 8 more
+  -- 6 more
 ";
         assert_eq!(text_of(dock(), false), want);
         // every instance, and nothing left to count
@@ -970,6 +1035,18 @@ Workspace :AuthorityMode="Server"
   Tide TideGauge
 ";
         assert_eq!(text_of(rest, false), want);
+    }
+
+    /// Whoever reads `Dock.Goal` still finds it when a second one is there, and `git diff` takes no line
+    /// away where something was added.
+    #[test]
+    fn outline_takes_no_line_away_for_what_is_added() {
+        let goal = |x: f32| part("Goal", at(x, 0.0, 0.0));
+        let one = "Dock Folder\n  Goal Part @1,0,0 :Size=1,2,3\n";
+        assert_eq!(text_of(new("Folder", "Dock").with_child(goal(1.0)), false), one);
+        assert_eq!(text_of(new("Folder", "Dock").with_children([goal(1.0), goal(2.0), goal(3.0)]), false), format!("{one}  -- 2 more\n"));
+        // not even a look of that name before it
+        assert_eq!(text_of(new("Folder", "Dock").with_children([no_touch(goal(2.0)), goal(1.0)]), false), format!("{one}  -- 1 more\n"));
     }
 
     #[test]
@@ -1072,10 +1149,10 @@ Workspace :AuthorityMode="Server"
     fn outline_reads_the_nodes_of_the_project_file() {
         let project = r#"{"Workspace": {
             "Base": {"$className": "Part", "$properties": {"Size": [512, 1, 512], "Position": [0, -0.5, 0], "Material": "Mud", "CanCollide": false, "Tags": ["Floor"], "Attributes": {"Depth": 2}}},
-            "Code": {"$path": "src", "Gear": {"$className": "Tool", "$properties": {"ToolTip": "Dig", "RequiresHandle": false}}},
+            "Code": {"$path": "code", "Gear": {"$className": "Tool", "$properties": {"ToolTip": "Dig", "RequiresHandle": false}}, "Step": {"$className": "Part", "$properties": {"Position": [1, 2, 3]}}},
             "Built": {"$path": "out"}},
             "Lighting": {"$className": "Lighting", "$properties": {"Ambient": "no colour at all"}}}"#;
-        let want = "Workspace\n  Base Part #Floor @0,-0.5,0 :CanCollide=false :Size=512,1,512 Depth=2\n  Code Folder\n    Gear Tool :RequiresHandle=false :ToolTip=\"Dig\"\n";
+        let want = "Workspace\n  Base Part #Floor @0,-0.5,0 :CanCollide=false :Size=512,1,512 Depth=2\n  Code Instance\n    -- not in this text: its class (code isn't there)\n    Gear Tool :RequiresHandle=false :ToolTip=\"Dig\"\n    Step Part @1,2,3\n";
         assert_eq!(outline(project, vec![], false).text, want);
         // what is only there for a `$path` is code and not in the place's text; below the services a
         // name is no class
@@ -1087,6 +1164,59 @@ Workspace :AuthorityMode="Server"
         let wrong: ProjectNode = serde_json::from_str(r#"{"Workspace": {"$properties": {"Gravity": "low"}}}"#).unwrap();
         let e = Place::default().project(&wrong).unwrap_err();
         assert!(e.contains("Workspace: Workspace.Gravity") && e.contains("wants a number"), "{e}");
+    }
+
+    #[test]
+    fn outline_takes_the_class_behind_a_path_from_its_file() {
+        let tree = r#"{
+            "ReplicatedStorage": {
+                "Main": {"$path": "src/Main.server.luau", "$properties": {"RunContext": "Client", "Archivable": false}},
+                "Shared": {"$path": "src/shared", "$attributes": {"Version": 2}},
+                "Plain": {"$path": "src/plain", "$properties": {"RunContext": "Client"}},
+                "Late": {"$path": "out/Late.server.luau", "$properties": {"RunContext": "Client", "Archivable": false}, "$attributes": {"Open": true}}},
+            "StarterGui": {
+                "Hud": {"$path": "src/Hud.model.json", "$properties": {"Enabled": false}},
+                "Shop": {"$className": "ScreenGui", "$path": "out/shop", "$properties": {"Enabled": false}}}}"#;
+        let files = [("src/Main.server.luau", ""), ("src/shared/init.luau", ""), ("src/plain/A.luau", ""), ("src/Hud.model.json", r#"{"className": "ScreenGui"}"#)];
+        let project = on_disk("mapped", tree, "ReplicatedStorage.Shared.Bell", new("Sound", "Bell"), &files);
+        // a property is read by the class that the file has, and a unit's parent has that one too. What
+        // isn't built yet has none, and a property that can't be read is named: no reason to stop
+        let want = "-- what stands in the place, written by gate world tree --all
+ReplicatedStorage
+  Main Script :RunContext=\"Client\"
+  Shared ModuleScript Version=2
+    Bell Sound
+  Plain Folder
+    -- not in this text: :RunContext (Folder has no property RunContext)
+  Late Instance Open=true
+    -- not in this text: its class (out/Late.server.luau isn't there), :RunContext
+StarterGui
+  Hud ScreenGui :Enabled=false
+  Shop ScreenGui :Enabled=false
+";
+        assert_eq!(read(&project, &[], true).map(|o| o.text).as_deref(), Ok(want));
+        let one = "-- what stands in the place, written by gate world tree u\nReplicatedStorage\n  Shared ModuleScript\n    Bell Sound\n";
+        assert_eq!(read(&project, &["u".into()], false).map(|o| o.text).as_deref(), Ok(one));
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    /// A slip in the folder's name or a file that is gone must not read as a place with nothing in it.
+    #[test]
+    fn outline_wants_the_world_that_the_project_names() {
+        let project = on_disk("world", r#"{"Workspace": {"$properties": {"Gravity": 60}}}"#, "Workspace.Buoy", part("Buoy", at(1.0, 0.0, 0.0)), &[]);
+        let world = project.with_file_name("world");
+        let text = || read(&project, &[], false).map(|o| o.text);
+        assert!(text().unwrap().contains("Buoy Part"));
+        std::fs::remove_file(world.join("units.json")).unwrap();
+        let e = text().unwrap_err();
+        assert!(e.contains("units.json is missing") && e.contains("from main"), "{e}");
+        // a new game's world has nothing in it yet
+        std::fs::remove_dir_all(world.join("units")).unwrap();
+        assert_eq!(text().unwrap(), "-- what stands in the place, written by gate world tree\n-- no units yet\nWorkspace :Gravity=60\n");
+        std::fs::remove_dir_all(&world).unwrap();
+        let e = text().unwrap_err();
+        assert!(e.contains("gate.world") && e.contains("isn't there") && e.contains("gate world add"), "{e}");
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 
     #[test]

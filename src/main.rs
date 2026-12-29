@@ -556,8 +556,8 @@ Guide for AI agents: docs/agents.md";
 const WORLD_TREE_EXIT_CODES: &str = "\
 Exit codes:
   0  ok
-  1  error: a bad project file or none, no world folder, an unknown unit id, a unit file that is
-     missing or can't be read, or --out can't be written
+  1  error: a bad project file or none, no world folder or one that isn't there, units.json or a
+     unit file that is missing or can't be read, an unknown unit id, or --out can't be written
 
 `--json` prints exactly one JSON object on stdout (errors too: {\"error\", \"exitCode\"}).
 The form of the text, and the JSON: docs/agents.md, \"The place as text\".";

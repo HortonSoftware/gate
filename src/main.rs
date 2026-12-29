@@ -2288,6 +2288,7 @@ fn push(port: u16, project: &Path, to: &PushTo, dry_run: bool, json_mode: bool, 
         policy.check_shared(None).unwrap_or_else(|e| finish_err(json_mode, 2, e));
     }
     let mut report = push_report(port, project, to.place, copy.as_deref(), dry_run, json_mode, adopt, force, None);
+    always_studio_edits(&mut report);
     // The push's own warnings (a model written but not fingerprinted), then the real place's: a
     // push into a copy never warns about the place.
     let mut warnings: Vec<String> = report["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(String::from)).collect();
@@ -2317,6 +2318,14 @@ fn push(port: u16, project: &Path, to: &PushTo, dry_run: bool, json_mode: bool, 
         }
     }
     std::process::exit(code);
+}
+
+/// Every push and land report has `studioEdits`: empty when no code was pushed, or from a serve that
+/// doesn't name them yet (the plan is serve's).
+fn always_studio_edits(report: &mut Value) {
+    if !report["studioEdits"].is_array() {
+        report["studioEdits"] = json!([]);
+    }
 }
 
 /// Sends a push to the serve and waits for Studio's report (not for a dry run). `copy` None
@@ -3713,6 +3722,7 @@ fn land_end(jm: bool, mut out: Value, code: i32, err: Option<&str>, started: Ins
             out["warnings"].as_array_mut().unwrap().push(json!(w));
         }
     }
+    always_studio_edits(&mut out);
     // a push report brings its own `state`; a land that pushed no code gets one here
     let pushed = out.get("job").is_some();
     if out.get("state").is_none() {
@@ -3845,7 +3855,53 @@ fn push_text(r: &Value, took: Duration) -> String {
     if !refused.is_empty() {
         out += "  Refused scripts keep Studio's text, refused instances Studio's values. Take Studio's edit into the project (see the mirror, branch studio/<placeId>), build and push again; --force overwrites Studio and needs the person's yes.\n";
     }
+    out += &studio_edits_text(r);
     out
+}
+
+/// The scripts a push left as somebody edited them in Studio (`studioEdits`) as text, each with
+/// where it differs from the project, and what to do about them.
+fn studio_edits_text(r: &Value) -> String {
+    let mut out = String::new();
+    for x in r["studioEdits"].as_array().into_iter().flatten() {
+        out += &format!("  kept as edited in Studio (the project's version hasn't changed): {}, {}\n", x["path"].as_str().unwrap_or("?"), edited_at(x));
+    }
+    if !out.is_empty() {
+        out += "  Bring such an edit into the source and land it, or overwrite it with gate push --force (in a copy freely, in the shared place only with the person's yes).\n";
+    }
+    out
+}
+
+/// Where a script of `studioEdits` differs: `games/gym/mech.blood:41` where gate knows the line
+/// that was written, else `lines 12, 40 of out/server/Main.server.luau`.
+fn edited_at(x: &Value) -> String {
+    let has_line = |s: &&str| s.rsplit_once(':').is_some_and(|(_, n)| n.parse::<u64>().is_ok());
+    let mut places: Vec<String> = vec![];
+    let mut lines: Vec<String> = vec![];
+    let mut from = None;
+    for e in x["edits"].as_array().into_iter().flatten() {
+        let source = e["source"].as_str();
+        match source.filter(has_line) {
+            Some(s) if places.iter().any(|p| p == s) => {}
+            Some(s) => places.push(s.into()),
+            None => {
+                from = source;
+                lines.push(e["line"].to_string());
+            }
+        }
+    }
+    if !lines.is_empty() {
+        let of = match x["file"].as_str() {
+            // the script is made of the file, so its lines aren't the file's
+            Some(f) if f.ends_with(".json") => format!(" of the script {f} makes"),
+            Some(f) => format!(" of {f}"),
+            None => String::new(),
+        };
+        let from = from.map(|s| format!(" (from {s})")).unwrap_or_default();
+        places.push(format!("line{} {}{of}{from}", if lines.len() == 1 { "" } else { "s" }, lines.join(", ")));
+    }
+    let more = x["moreEdits"].as_u64().filter(|n| *n > 0).map(|n| format!(" and {n} more")).unwrap_or_default();
+    format!("{}{more}", places.join(", "))
 }
 
 /// A refused script's clashes (`conflicts`, from a three-way merge) as text: where each starts
@@ -5477,6 +5533,38 @@ mod tests {
         assert!(serve_takes_values(&json!({"gate": "1.10.0", "protocol": 12, "places": [], "features": gate::server::SERVE_FEATURES})));
         assert!(!serve_takes_values(&json!({"gate": "1.9.0", "protocol": 12, "places": []})));
         assert!(!serve_takes_values(&json!({"features": []})));
+    }
+
+    /// One line for each script somebody edited in Studio, where the source's own line stands in
+    /// place of the compiled one, and one sentence on what to do.
+    #[test]
+    fn studio_edits_read_as_one_line_a_script() {
+        let at = |line: u64, source: Value| json!({"line": line, "source": source, "project": "a\n", "studio": "b\n"});
+        let script = |file: Value, edits: Vec<Value>, more: u64| json!({"path": "S.A", "file": file, "edits": edits, "moreEdits": more});
+        let place = |x: Value| edited_at(&x);
+        let main = json!("out/server/Main.server.luau");
+        assert_eq!(place(script(main.clone(), vec![at(12, Value::Null)], 0)), "line 12 of out/server/Main.server.luau");
+        assert_eq!(place(script(main.clone(), vec![at(12, Value::Null), at(40, Value::Null)], 3)), "lines 12, 40 of out/server/Main.server.luau and 3 more");
+        // roblox-ts knows the file, a game in Blood the line too (said once)
+        assert_eq!(place(script(main.clone(), vec![at(12, json!("src/server/Main.server.ts"))], 0)), "line 12 of out/server/Main.server.luau (from src/server/Main.server.ts)");
+        let mech = json!("games/gym/mech.blood:41");
+        assert_eq!(place(script(json!(".out/Blood/game/mech.luau"), vec![at(3, Value::Null), at(12, mech.clone()), at(13, mech.clone())], 0)), "games/gym/mech.blood:41, line 3 of .out/Blood/game/mech.luau");
+        // a module made of a data file, and a script that no file holds
+        assert_eq!(place(script(json!("out/prices.json"), vec![at(2, Value::Null)], 0)), "line 2 of the script out/prices.json makes");
+        assert_eq!(place(script(Value::Null, vec![at(2, Value::Null)], 0)), "line 2");
+
+        let mut r = json!({"studioEdits": [script(main, vec![at(12, Value::Null)], 0), script(json!("b"), vec![at(1, mech)], 0)]});
+        let t = studio_edits_text(&r);
+        assert_eq!(t.lines().count(), 3, "{t}");
+        assert!(t.starts_with("  kept as edited in Studio (the project's version hasn't changed): S.A, line 12 of out/server/Main.server.luau\n"), "{t}");
+        assert!(t.contains("S.A, games/gym/mech.blood:41\n") && t.contains("gate push --force") && t.contains("the person's yes"), "{t}");
+        // nothing edited, or a serve that doesn't say: no line, and an empty list
+        r["studioEdits"] = json!([]);
+        assert_eq!(studio_edits_text(&r), "");
+        let mut old = json!({"unchanged": 3});
+        assert_eq!(studio_edits_text(&old), "");
+        always_studio_edits(&mut old);
+        assert_eq!(old["studioEdits"], json!([]));
     }
 
     /// Who can be heard is said above the copies, from what an older serve sends too.

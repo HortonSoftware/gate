@@ -1024,6 +1024,48 @@ fn cli_push_shows_each_clash_with_base_studio_and_git() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
+/// A script edited in Studio that the project didn't change stays, still counts as unchanged,
+/// and is named with where it differs; the exit code is as it was.
+#[test]
+fn cli_push_names_a_script_edited_in_studio_that_the_project_didnt_change() {
+    let repo = project_repo();
+    let text = "local a = 1\nlocal b = 2\nreturn a + b\n";
+    let pf = write_project(&repo, &[3], &[("A.luau", text), ("B.luau", "return 'b'\n")]);
+    let r = start_with(None, 100, Some(repo.join("default.project.json")));
+    let port = port_of(&r);
+    let s = connected(&r);
+    let stamped = |text: &str, project: &str| (text.to_string(), Some(gate::deliver::hash(project)));
+    let place = std::collections::BTreeMap::from([
+        ("ReplicatedStorage.TS.A".to_string(), stamped("local a = 1\nlocal b = 20 -- faster\nreturn a + b\n", text)),
+        ("ReplicatedStorage.TS.B".to_string(), stamped("return 'b'\n", "return 'b'\n")),
+    ]);
+    let ts = json!({"id": 11, "gate": true, "chain": [{"id": 10, "name": "ReplicatedStorage", "class": "Folder"}, {"id": 11, "name": "TS", "class": "Folder"}]});
+    post(&r, "/gate/scripts", json!({"session": s, "scripts": scripts_of(&place), "folders": [ts]}));
+    // nothing to write, so the push is over at once
+    for args in [vec!["push", "--dry-run"], vec!["push"]] {
+        let run = |more: &[&str]| gate_cli(&[&args[..], &["--project", &pf, "--port", &port], more].concat());
+        let (code, out, _) = run(&["--json"]);
+        let v: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!((code, &v["ops"], &v["unchanged"]), (0, &json!(0), &json!(2)), "{v}");
+        assert_eq!(
+            v["studioEdits"],
+            json!([{"path": "ReplicatedStorage.TS.A", "file": "out/A.luau", "moreEdits": 0,
+                "edits": [{"line": 2, "project": "local b = 2\n", "studio": "local b = 20 -- faster\n"}]}]),
+            "{v}"
+        );
+        let (code, out, _) = run(&[]);
+        assert_eq!(code, 0);
+        assert!(out.contains("kept as edited in Studio (the project's version hasn't changed): ReplicatedStorage.TS.A, line 2 of out/A.luau\n"), "{out}");
+        assert!(out.contains("gate push --force"), "{out}");
+    }
+    // the project takes the edit over: nothing is left to name
+    write_project(&repo, &[3], &[("A.luau", "local a = 1\nlocal b = 20 -- faster\nreturn a + b\n"), ("B.luau", "return 'b'\n")]);
+    let (code, out, _) = gate_cli(&["push", "--project", &pf, "--dry-run", "--json", "--port", &port]);
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!((code, &v["studioEdits"]), (0, &json!([])), "{v}");
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
 #[test]
 fn plugin_install_writes_the_embedded_plugin() {
     let root = temp_dir();

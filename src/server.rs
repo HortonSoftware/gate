@@ -50,6 +50,9 @@
 //!   without the serve's lock held, so a slow git never stalls the plugins.
 //! - `GET  /gate/push?id=N` -> the job's state and per-op results. The last 32 finished jobs stay
 //!   readable after later pushes.
+//! - Every report of a push, planned or made, carries `studioEdits` (`deliver::StudioEdit`; later,
+//!   with no protocol bump): the scripts among `unchanged` that somebody edited in Studio. The CLI
+//!   reads a report without it, from an older serve, as an empty list.
 //! - `GET  /gate/outbox?session=S` (plugin, polled) -> `{job, ops}` once per queued job for S's place.
 //! - `POST /gate/applied` `{session, job, results:[{ok, reason?}]}` (plugin) -> closes the job.
 //!   A job that gate gave up on (no report within 120 s, or Studio reconnected) still takes its
@@ -708,6 +711,8 @@ pub struct Job {
     /// The plan's `pending_roots` (a land records them).
     pub pending_roots: Vec<Vec<String>>,
     pub unchanged: usize,
+    /// The plan's `studio_edits`: scripts among `unchanged` that somebody edited in Studio.
+    pub studio_edits: Vec<deliver::StudioEdit>,
     pub merged: Vec<String>,
     /// Project files (and service `$properties`) the push didn't deliver.
     pub skipped: Vec<String>,
@@ -938,6 +943,7 @@ impl Job {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -1025,7 +1031,7 @@ impl Job {
             "target": self.target.to_string(), "copy": self.target.copy(),
             "ops": self.ops.len(), "applied": applied, "warnings": self.warnings(), "modelReads": self.model_reads,
             "failed": failed, "refused": self.refused, "kept": self.kept, "pendingRoots": self.pending_roots, "unchanged": self.unchanged + existed,
-            "merged": self.merged, "skipped": self.skipped, "taken": self.took(), "error": self.error, "project": self.project, "late": self.late,
+            "studioEdits": self.studio_edits, "merged": self.merged, "skipped": self.skipped, "taken": self.took(), "error": self.error, "project": self.project, "late": self.late,
             "queuedAt": unix(self.queued_at), "finishedAt": self.finished_at.map(unix),
         })
     }
@@ -1776,7 +1782,7 @@ fn dry_report(route: &Route, plan: &deliver::PlanOut) -> Value {
         "dryRun": true, "job": null, "state": "planned", "placeId": route.target.place(),
         "target": route.target.to_string(), "copy": route.target.copy(),
         "ops": plan.ops.len(), "plan": ops, "applied": 0, "failed": [], "warnings": [], "modelReads": plan.model_reads, "refused": plan.refused, "kept": plan.kept, "pendingRoots": plan.pending_roots,
-        "unchanged": plan.unchanged, "merged": plan.merged, "skipped": plan.skipped, "taken": plan.taken, "error": null, "project": route.project, "late": false,
+        "unchanged": plan.unchanged, "studioEdits": plan.studio_edits, "merged": plan.merged, "skipped": plan.skipped, "taken": plan.taken, "error": null, "project": route.project, "late": false,
     })
 }
 
@@ -3474,6 +3480,7 @@ impl Gate {
             kept: plan.kept,
             pending_roots: plan.pending_roots,
             unchanged: plan.unchanged,
+            studio_edits: plan.studio_edits,
             merged: plan.merged,
             skipped: plan.skipped,
             taken: plan.taken,
@@ -3567,6 +3574,7 @@ impl Gate {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -3818,6 +3826,7 @@ impl Gate {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -3916,6 +3925,7 @@ impl Gate {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -4009,6 +4019,7 @@ impl Gate {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -4088,6 +4099,7 @@ impl Gate {
             kept: vec![],
             pending_roots: vec![],
             unchanged: 0,
+            studio_edits: vec![],
             merged: vec![],
             skipped: vec![],
             taken: vec![],
@@ -5663,6 +5675,37 @@ mod tests {
             json!({"ok": true}),
         ];
         assert_eq!(job.report_body()["taken"], json!([line("Lighting.Atmosphere")]));
+    }
+
+    /// The plan's `studioEdits` are in every push report, planned, refused whole and made, and an
+    /// empty list when there are none.
+    #[test]
+    fn every_push_report_names_the_plans_studio_edits() {
+        let route = Route { target: Target::Place(7), project: PathBuf::new(), test: false };
+        assert_eq!(dry_report(&route, &deliver::PlanOut::default())["studioEdits"], json!([]));
+        let edit = deliver::TextEdit { line: 12, source: Some("games/gym/mech.blood:41".into()), project: "a\n".into(), studio: "b\n".into(), trimmed: false };
+        let main = deliver::StudioEdit { path: "ServerScriptService.Main".into(), file: Some("out/Main.server.luau".into()), edits: vec![edit], more_edits: 0 };
+        let plan = deliver::PlanOut { studio_edits: vec![main.clone()], unchanged: 1, ..Default::default() };
+        let said = json!([{"path": "ServerScriptService.Main", "file": "out/Main.server.luau", "moreEdits": 0,
+            "edits": [{"line": 12, "source": "games/gym/mech.blood:41", "project": "a\n", "studio": "b\n"}]}]);
+        assert_eq!(dry_report(&route, &plan)["studioEdits"], said);
+        assert_eq!(whole_refusal(&route, &plan)["studioEdits"], said, "still in Studio");
+        let mut job = Job::world_only(1, Target::Place(7), WorldWork {
+            kind: "push".into(),
+            models: false,
+            spec: Value::Null,
+            bases: BTreeMap::new(),
+            code: BTreeMap::new(),
+            outgoing: BTreeMap::new(),
+            incoming: BTreeMap::new(),
+            parts: BTreeMap::new(),
+            mirror: None,
+            check: false,
+        });
+        job.world = None;
+        assert_eq!(job.report_body()["studioEdits"], json!([]));
+        job.studio_edits = vec![main];
+        assert_eq!(job.report_body()["studioEdits"], said);
     }
 
     /// A land refused whole wrote nothing, so it took nothing over.

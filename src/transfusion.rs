@@ -71,13 +71,13 @@ impl Map {
         Some(Map { game, rows: std::fs::read_to_string(map).ok()? })
     }
 
-    /// Where line `line` (1-based) of the Luau was written: `games/gym/mech.blood:41`, seen from
-    /// the top of the repo. None: no file of the repo holds it.
+    /// Where line `line` (1-based) of the Luau was written: `games/gym/mech.blood:41` for one of
+    /// the game's own files, seen from the top of the repo. None: no file of the repo holds it.
     pub fn at(&self, line: usize) -> Option<String> {
         let (file, at) = blood_line(&self.rows, line)?;
         Some(match file.strip_prefix("game/") {
             Some(own) => format!("games/{}/{own}:{at}", self.game),
-            // the framework's (`place/`) or a tool's (`lib/<tool>/`)
+            // the framework's (`place/`) or a tool's (`lib/<tool>/`): as the map names it
             None => format!("{file}:{at}"),
         })
     }

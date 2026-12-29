@@ -9,6 +9,8 @@
 //! - live hash != stamp: someone did. Gate 3-way merges (base, Studio's text, the project's
 //!   text) and writes the merge, still stamped with the project's hash, so the next push merges
 //!   again and Studio's edit survives until it reaches the project. A clash refuses that script.
+//!   Where the project still holds the base there is nothing to write: the edit stays, and the
+//!   plan names it (`PlanOut::studio_edits`).
 //! - no stamp: gate didn't write it, so it's refused unless the push says `--adopt`.
 //!
 //! Each op also carries `expect`, the exact text gate saw. The plugin checks it right before

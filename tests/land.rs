@@ -1051,6 +1051,7 @@ fn a_game_in_blood_is_built_by_its_repos_own_command() {
 
     // a stand-in for it: `blood run -- build gym` at the repo's top writes the game's .out
     let bin = temp_dir();
+    std::fs::create_dir_all(&bin).unwrap();
     if cfg!(windows) {
         std::fs::write(bin.join("blood.cmd"), "@echo off\r\nif not \"%1 %2 %3\"==\"run -- build\" exit /b 9\r\nmkdir games\\%4\\.out\\Blood\r\ncopy /Y games\\%4\\game.luau games\\%4\\.out\\Blood\\init.luau >nul\r\n").unwrap();
     } else {

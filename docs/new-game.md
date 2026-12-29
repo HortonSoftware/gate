@@ -186,7 +186,7 @@ git -C <main worktree> merge --ff-only <task>
 cd games/harbour && gate land                      # builds the game and delivers it
 ```
 
-Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. In `games/harbour`: `gate copy new --id <task>`, `gate studio up <task> --wait`, and after each `blood run -- build` a `gate push`.
+Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. Build first: `blood run -- build` at the top of the repo. Then in `games/harbour`: `gate copy new --id <task>` and `gate studio up <task> --wait`, and a `gate push` after each further build.
 
 The tests play in the place as text. Once the world is in git ("Building the world in git" below), gate writes that text from its files, beside the project file, and the game's tests know it as `PLACED` (`lib/GUIDE.md`, "Into Roblox"):
 

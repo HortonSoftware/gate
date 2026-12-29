@@ -1071,6 +1071,93 @@ fn a_game_in_blood_is_built_by_its_repos_own_command() {
     let _ = std::fs::remove_dir_all(&top);
 }
 
+/// Puts `text` into a script of the shared place as somebody types it there (the stamps stay),
+/// and waits until `r`'s serve has heard it.
+fn edit_by_hand(r: &Rig, dir: &Path, path: &str, text: &str) {
+    r.world.place.lock().unwrap().get_mut(path).unwrap().0 = text.into();
+    r.world.version.fetch_add(1, Ordering::SeqCst);
+    let t = std::time::Instant::now();
+    while t.elapsed() < patience(Duration::from_secs(5)) {
+        let pf = gate::server::canonical(&dir.join("default.project.json")).unwrap();
+        let (_, v) = post(&format!("http://127.0.0.1:{}", r.port), "/gate/push", json!({"project": pf.to_string_lossy(), "dryRun": true, "place": 3}));
+        if v["studioEdits"].as_array().is_some_and(|l| l.iter().any(|e| e["path"] == path)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the serve never named {path}");
+}
+
+#[test]
+fn a_land_names_what_was_edited_in_studio_and_keeps_it() {
+    let repo = project_repo(json!({}));
+    let r = rig(repo.clone());
+    let (code, v, _) = gate_json(&r, &repo, &["land", "--init"]);
+    assert_eq!((code, &v["studioEdits"]), (0, &json!([])), "{v}");
+    edit_by_hand(&r, &repo, "ReplicatedStorage.TS.A", "-- quick fix\nreturn 'a'\n");
+
+    // a land of another change: A stays as it is in Studio, and the land says so
+    commit(&repo, "out/B.luau", "return 'b'\n");
+    let named = json!([{"path": "ReplicatedStorage.TS.A", "file": "out/A.luau", "edits": [{"line": 1, "project": "", "studio": "-- quick fix\n"}], "moreEdits": 0}]);
+    let (code, v, _) = gate_json(&r, &repo, &["land", "--dry-run"]);
+    assert_eq!((code, &v["studioEdits"]), (0, &named), "{v}");
+    let out = gate_cmd(&repo, &["land", "--port", &r.port]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("kept as edited in Studio (the project's version hasn't changed): ReplicatedStorage.TS.A, line 1 of out/A.luau\n"), "{text}");
+    assert_eq!(src(&r, "ReplicatedStorage.TS.A").as_deref(), Some("-- quick fix\nreturn 'a'\n"));
+    assert_eq!(src(&r, "ReplicatedStorage.TS.B").as_deref(), Some("return 'b'\n"));
+
+    // a land that finds its main landed plans nothing: the list is there, and empty
+    let (code, v, _) = gate_json(&r, &repo, &["land"]);
+    assert_eq!((code, v["state"].as_str(), &v["studioEdits"]), (0, Some("alreadyLanded"), &json!([])), "{v}");
+    let (code, v, _) = gate_json(&r, &repo, &["land", "--again"]);
+    assert_eq!((code, &v["studioEdits"]), (0, &named), "{v}");
+}
+
+/// A game in Blood: the line somebody has to change, from the map that main's build leaves beside
+/// the Luau in the land's own worktree.
+#[test]
+fn a_land_of_a_game_in_blood_names_the_blood_line_of_an_edit() {
+    let top = temp_dir();
+    let game = top.join("games").join("gym");
+    let write = |file: &str, text: &str| {
+        let p = top.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
+    write("games/gym/package.blood", "Package { name: \"gym\", deps: [Dep { name: \"place\" }] }\n");
+    write("games/gym/mech.blood", "fn speed() -> u32 { 16 }\n");
+    let project = json!({"name": "gym", "servePlaceIds": [3],
+        "tree": {"$className": "DataModel", "ReplicatedStorage": {"$className": "ReplicatedStorage", "Blood": {"$path": ".out/Blood"}}}});
+    write("games/gym/default.project.json", &project.to_string());
+    // built already, and in git here, so that no build has to run
+    write("games/gym/.out/Blood/game/mech.luau", "-- built\nlocal speed = 16\nreturn speed\n");
+    write("games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n2 41\n");
+    g(&top, &["init", "-q", "-b", "main"]);
+    set_test_config(&top, "false");
+    g(&top, &["add", "-A"]);
+    g(&top, &["commit", "-q", "-m", "a game"]);
+    let r = rig(game.clone());
+    let (code, v, _) = gate_json(&r, &game, &["land", "--init", "--build", ""]);
+    assert_eq!(code, 0, "{v}");
+    let mech = "ReplicatedStorage.Blood.game.mech";
+    edit_by_hand(&r, &game, mech, "-- built\nlocal speed = 24\nreturn speed\n");
+    let (code, v, _) = gate_json(&r, &game, &["land", "--again", "--build", ""]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["studioEdits"],
+        json!([{"path": mech, "file": ".out/Blood/game/mech.luau", "moreEdits": 0,
+            "edits": [{"line": 2, "source": "games/gym/mech.blood:41", "project": "local speed = 16\n", "studio": "local speed = 24\n"}]}]),
+        "{v}"
+    );
+    let out = gate_cmd(&game, &["push", "--dry-run", "--port", &r.port]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains(&format!("hasn't changed): {mech}, games/gym/mech.blood:41\n")), "{text}");
+    let _ = std::fs::remove_dir_all(&top);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The shared landed record (world.md W1): two PCs, one place.
 

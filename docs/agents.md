@@ -638,7 +638,7 @@ Workspace :Gravity=60
 
 - has a tag or an attribute (gate's own marks don't count, nor do the geometry lint's `IntentionalFloat` and `IntentionalOverlap`),
 - is of a class that does something: a prompt, a seat, a light, a sound, a constraint, a spawn, a text or a button, an emitter, a value, a script, and every class that isn't known to be only a shape, a look or a holder,
-- stands by itself: a unit's root, and a part right in a service or a Folder, where people keep named spots. A part in a Folder that one can see is taken for scenery, and only counted, when it is one of many with the same name, or when nothing can bump into it or touch it (`CanCollide` and `CanTouch` off),
+- stands by itself: a unit's root, and a part right in a service or a Folder, where people keep named spots. In a Folder a part that nobody can see or bump into always is one. Any other is only counted when it is one of many with the same name, or when nothing can bump into it or touch it (`CanCollide` and `CanTouch` off): then it is there to be looked at,
 - is an attachment that nothing in the unit is tied to, a named spot too,
 - or holds one of these.
 

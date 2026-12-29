@@ -512,19 +512,19 @@ impl Place {
     // ---- the text ----
 
     fn write(&self, head: String, units: Vec<String>, all: bool) -> Outline {
-        let n = self.items.len();
+        // a service is always there: it gets a line only when it says or holds something
+        let bare = |x: &Item| x.parent.is_none() && !x.tagged() && x.props.is_empty() && x.children.is_empty();
+        let mut shown: Vec<bool> = self.items.iter().map(|x| (all || x.line) && !bare(x)).collect();
+        let mut total = vec![1usize; self.items.len()];
         // from the leaves up: what holds a line gets one, and how many instances stand below
-        let (mut shown, mut total) = (vec![all; n], vec![1usize; n]);
         for (i, x) in self.items.iter().enumerate().rev() {
-            // a service is always there: it gets a line when it says or holds something
-            shown[i] |= x.line && (x.parent.is_some() || x.tagged() || !x.props.is_empty() || !x.children.is_empty());
             if let Some(p) = x.parent {
                 total[p] += total[i];
                 shown[p] |= shown[i] || self.items[p].parent.is_none();
             }
         }
         let mut out = Outline { units, lines: 0, left_out: 0, text: head };
-        for (i, _) in self.items.iter().enumerate().filter(|(i, x)| x.parent.is_none() && shown[*i]) {
+        for i in (0..self.items.len()).filter(|i| self.items[*i].parent.is_none() && shown[*i]) {
             self.lines(i, 0, &shown, &total, &mut out);
         }
         out
@@ -581,10 +581,10 @@ fn is_part(class: &str) -> bool {
 fn does_something(class: &str) -> bool {
     let kinds = db().classes.get(class).into_iter().flat_map(|c| db().superclasses_iter(c));
     for k in kinds {
-        if LOUD.contains(&&*k.name) {
+        if LOUD.contains(&k.name) {
             return true;
         }
-        if QUIET.contains(&&*k.name) {
+        if QUIET.contains(&k.name) {
             return false;
         }
     }
@@ -594,7 +594,7 @@ fn does_something(class: &str) -> bool {
 /// The property `name` of `class`, an old name followed to its new one, and the class that declares it.
 fn declared(class: &str, name: &str) -> Option<(&'static str, &'static PropertyDescriptor<'static>)> {
     let c = db().classes.get(class)?;
-    let find = |name: &str| db().superclasses_iter(c).find_map(|k: &ClassDescriptor| Some((&*k.name, k.properties.get(name)?)));
+    let find = |name: &str| db().superclasses_iter(c).find_map(|k: &ClassDescriptor| Some((k.name, k.properties.get(name)?)));
     let (owner, p) = find(name)?;
     match &p.kind {
         PropertyKind::Alias { alias_for } => find(alias_for),
@@ -605,8 +605,8 @@ fn declared(class: &str, name: &str) -> Option<(&'static str, &'static PropertyD
 /// Whether a property says what a thing does or where it is: [`ONLY`] and [`NEVER`] have the rule.
 fn matters(owner: &str, p: &PropertyDescriptor) -> bool {
     match ONLY.iter().find(|(class, _)| *class == owner) {
-        Some((_, names)) => names.contains(&&*p.name),
-        None => does_something(owner) && !NEVER.contains(&&*p.name),
+        Some((_, names)) => names.contains(&p.name),
+        None => does_something(owner) && !NEVER.contains(&p.name),
     }
 }
 
@@ -637,13 +637,14 @@ fn reasons(tree: &Tree) -> Vec<bool> {
         } else if does_something(&n.class) {
             !(body[i] && SCALES.contains(&n.name.as_str()))
         } else {
-            // people keep named spots as parts in a Folder. One that nobody sees is never there for its
-            // looks. One that is seen is taken for scenery when it is one of many with the same name,
-            // or when nothing can bump into it or touch it
+            // people keep named spots as parts in a Folder. One that nobody can see or bump into is
+            // there for nothing else. Any other is a shape when it is one of many with the same name,
+            // and a look when nothing can bump into it or touch it
             let folder = n.parent.filter(|p| nodes[*p].class == "Folder" && is_part(&n.class));
             let off = |k: &str| matches!(n.props.get(k), Some(Variant::Bool(false)));
             let unseen = matches!(n.props.get("Transparency"), Some(Variant::Float32(t)) if *t >= 1.0);
-            folder.is_some_and(|p| unseen || (same_name[&(p, n.name.as_str())] == 1 && !(off("CanCollide") && off("CanTouch"))))
+            let own_name = |p: usize| same_name[&(p, n.name.as_str())] == 1;
+            folder.is_some_and(|p| (unseen && off("CanCollide")) || (own_name(p) && !(off("CanCollide") && off("CanTouch"))))
         };
     }
     out
@@ -921,13 +922,15 @@ Workspace :AuthorityMode="Server"
             );
         let dock = || {
             new("Folder", "Dock")
-                // spots: a name of its own in a Folder, and whatever nobody sees
+                // spots: a name of its own in a Folder, and whatever nobody can see or bump into
                 .with_child(part("Spot", at(1.0, 0.0, 0.0)))
                 .with_child(no_touch(part("Unseen", at(2.0, 0.0, 0.0))).with_property("Transparency", 1.0f32))
                 .with_child(no_touch(part("Unseen", at(2.5, 0.0, 0.0))).with_property("Transparency", 1.0f32))
-                // scenery: one of many, and one that nothing can bump into or touch
+                // shapes and looks: one of many, seen or not, and one that nothing can bump into or touch
                 .with_child(part("Plank", at(3.0, 0.0, 0.0)))
                 .with_child(part("Plank", at(4.0, 0.0, 0.0)))
+                .with_child(part("Wall", at(3.0, 0.0, 0.0)).with_property("Transparency", 1.0f32))
+                .with_child(part("Wall", at(4.0, 0.0, 0.0)).with_property("Transparency", 1.0f32))
                 .with_child(no_touch(part("Moss", at(5.0, 0.0, 0.0))))
                 // looks and holders have no line, whatever holds something does
                 .with_child(new("Model", "Crate").with_child(part("Lid", at(0.0, 0.0, 0.0)).with_child(new("SpecialMesh", "Mesh"))))
@@ -940,12 +943,12 @@ Workspace :AuthorityMode="Server"
   Lamp Model @0,0,0
     Bulb Part @0,0,0 :Size=1,2,3
       Glow PointLight
-  -- 6 more
+  -- 8 more
 ";
         assert_eq!(text_of(dock(), false), want);
         // every instance, and nothing left to count
         let all = text_of(dock(), true);
-        assert_eq!(all.lines().count(), 13, "{all}");
+        assert_eq!(all.lines().count(), 15, "{all}");
         assert!(all.contains("    Lid Part @0,0,0 :Size=1,2,3\n      Mesh SpecialMesh\n") && !all.contains("more"), "{all}");
 
         // an attachment that something is tied to is no spot, and those of a body are its bones, as
@@ -1077,8 +1080,8 @@ Workspace :AuthorityMode="Server"
         // what is only there for a `$path` is code and not in the place's text; below the services a
         // name is no class
         let code = r#"{"StarterPlayer": {"StarterPlayerScripts": {"$className": "StarterPlayerScripts", "TS": {"$path": "out/client"}}},
-            "ReplicatedStorage": {"include": {"$path": "include", "node_modules": {"$className": "Folder", "lib": {"$path": "lib"}}}, "Chat": {"TS": {"$path": "out/shared"}}}}"#;
-        assert_eq!(outline(code, vec![], false).text, "");
+            "ReplicatedStorage": {"$className": "ReplicatedStorage", "include": {"$path": "include", "node_modules": {"$className": "Folder", "lib": {"$path": "lib"}}}, "Chat": {"TS": {"$path": "out/shared"}}}}"#;
+        assert_eq!((outline(code, vec![], false).text, outline(code, vec![], true).text), Default::default());
         assert_eq!(outline(code, vec![("ReplicatedStorage.Chat.Bell", new("Sound", "Bell"))], false).text, "ReplicatedStorage\n  Chat Folder\n    Bell Sound\n");
         // a value that matters and can't be read stops it, with the place where to look
         let wrong: ProjectNode = serde_json::from_str(r#"{"Workspace": {"$properties": {"Gravity": "low"}}}"#).unwrap();

@@ -194,7 +194,7 @@ fn judge(line: &str, dir: &Path, status: ExitStatus, report: Option<Result<Map<S
     };
     let (code, error) = match &counts {
         Some(c) if c["numFailed"] != 0 => (2, None),
-        Some(c) if c["numTotal"] == 0 && status.success() => (1, Some("no test ran (check the names given to gate test)".to_string())),
+        Some(c) if c["numTotal"] == 0 && status.success() => (1, Some("no test ran: the report of the project's test command has none in it. Check the names given to gate test; if there were none, check where the command looks for the tests".to_string())),
         Some(_) if !status.success() => (1, Some(format!("`{line}` ended with {status} and its report names no failed test, so something else went wrong: its output says what"))),
         None if !status.success() => match not_started(line, dir, exit) {
             Some(why) => (1, Some(format!("couldn't run the project's test command `{line}`: {why}. Install what it needs, or change gate.test.command in the project file"))),

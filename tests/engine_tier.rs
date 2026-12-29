@@ -911,54 +911,18 @@ fn auto_without_r_engine_runs_plain_gate_test_in_studio() {
     assert!(r.batch.is_none());
 }
 
-/// Beside a `gate.test.command` plain `gate test` runs that command and looks at no spec. So there
-/// gate names a Studio run by its tier, also in what a serve or the plugin says. Any other project
-/// reads what it always read.
+/// Beside a `gate.test.command` plain `gate test` runs that command and looks at no spec, so a Jest
+/// run there says once how the one in Studio is asked for. Everything else reads as in any project.
 #[test]
-fn beside_a_test_command_a_studio_run_is_named_by_its_tier() {
-    let homes = [temp_home("words"), temp_home("words-command")];
-    let specs = &[("server/a", SPEC), ("server/b", SPEC)];
-    let projects = [project(&homes[0], specs, Value::Null), project(&homes[1], specs, json!({"test": {"command": "exit 0"}}))];
-    // a serve whose run in copy `up` warns and then fails, both in the words of today
-    let (port, stop, h) = mini_serve(|method, url| match (method, url) {
-        ("POST", "/gate/test/copy") => (200, json!({"id": "copy-1", "studioName": "gate-up.rbxl"})),
-        ("GET", u) if u.starts_with("/gate/test?id=copy-1") => (200, json!({"state": "done", "tests": [], "failures": [], "suiteErrors": [],
-            "warnings": ["left out: ServerStorage/Lamp. If a spec needs one, run gate test without --copy"],
-            "error": "loadstring is off in this copy. Make the copy with gate copy new --tests, or run gate test without --copy"})),
-        _ => (404, json!({"error": "no"})),
+fn beside_a_test_command_a_jest_run_says_how_studio_is_asked_for() {
+    let said = [Value::Null, json!({"test": {"command": "exit 0"}})].map(|gate| {
+        let home = temp_home(if gate.is_null() { "words" } else { "words-command" });
+        let p = project(&home, &[("server/a", SPEC)], gate);
+        let r = cli(&home, &p, json!({"TS/a.spec": {"kind": "fail"}}), &["--tier", "engine", "--json"], &[]);
+        assert!(r.v["testedNote"].as_str().unwrap().contains("gate test (Studio)"), "{}", r.v);
+        r.stderr.lines().filter(|l| l.contains("gate test --tier studio")).count()
     });
-    let port = port.to_string();
-    let (plain, studio, no_copy) = ("plain gate test", "gate test (Studio)", "gate test without --copy");
-    let from_serve = [("needs one, run @", no_copy), ("--tests, or run @", no_copy)];
-    // what is asked for, how spec b goes in r-engine, and what gate says: @ is the run in Studio
-    type Case<'a> = (&'a [&'a str], &'a str, &'a [(&'a str, &'a str)]);
-    let cases: [Case; 7] = [
-        (&["--tier", "engine"], "fail", &[("(or @) before fixing", plain), ("(--then-studio, or @)", plain), ("inner loop; run @ before landing", studio)]),
-        (&["--tier", "engine", "--strict", "--json"], "blocked", &[("--then-studio or run @", plain), ("not recorded; run @ before landing", studio)]),
-        (&["--tier", "auto", "TS/b"], "blocked", &[("--then-studio (or run @)", plain), ("(start serve, or run @)", plain)]),
-        (&["--tier", "studio", "--strict"], "pass", &[("; @ runs in Studio", plain)]),
-        (&["--json", "--copy"], "pass", &[("--wait), or run @", no_copy)]),
-        (&["--copy", "up", "--port", &port], "pass", &from_serve),
-        (&["--copy", "up", "--port", &port, "--json"], "pass", &from_serve),
-    ];
-    // a spec's own words are the spec's
-    let spec = "it runs plain gate test";
-    for (args, b, says) in cases {
-        let plan = json!({"TS/a.spec": {"kind": "pass", "tests": [[spec, "passed", ""]]}, "TS/b.spec": {"kind": b}});
-        for beside in [false, true] {
-            let r = cli(&homes[usize::from(beside)], &projects[usize::from(beside)], plan.clone(), args, &[]);
-            let out = format!("{} {}", r.v, r.stderr);
-            assert_eq!(out.contains(spec), args[..2] == ["--tier", "engine"], "{args:?}: {out}");
-            let out = out.replace(spec, "");
-            for (sentence, elsewhere) in says {
-                let sentence = sentence.replace('@', if beside { "gate test --tier studio" } else { elsewhere });
-                assert!(out.contains(&sentence), "{args:?}: no {sentence:?} in {out}");
-            }
-            assert_eq!([plain, studio, no_copy].iter().any(|w| out.contains(w)), !beside, "{args:?}: {out}");
-        }
-    }
-    stop.store(true, Ordering::SeqCst);
-    h.join().unwrap();
+    assert_eq!(said, [0, 1]);
 }
 
 #[test]

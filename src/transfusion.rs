@@ -38,11 +38,10 @@ impl Game {
     /// Why a Jest run of it is refused. `inside`: nobody asked for one by name, but this
     /// `gate test` was started by the project's own test command (`testcommand::INSIDE`).
     pub fn no_specs(&self, inside: bool) -> String {
-        let test = self.test();
         if inside {
-            return format!("this gate test was started by the project's own test command ({} is set), where it means Jest specs, and a game written in Blood has none. Let that command run `{test}` in {} instead", crate::testcommand::INSIDE, self.home.display());
+            return format!("this gate test was started by the project's own test command ({} is set), where it means Jest specs, and a game written in Blood has none. Let that command run `{}` in {} instead", crate::testcommand::INSIDE, self.test(), self.home.display());
         }
-        format!("a game written in Blood has no Jest specs, so --tier and --copy have nothing to run here. Its tests play outside Studio: run gate test without them (it runs `{test}`)")
+        "a game written in Blood has no Jest specs, so --tier and --copy have nothing to run here. Its tests play outside Studio: run gate test without them".to_string()
     }
 }
 

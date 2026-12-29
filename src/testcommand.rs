@@ -55,27 +55,14 @@ pub fn choose(project_file: &Path, jest: bool, inside: bool) -> Result<Option<Te
     match v.pointer("/gate/test/command") {
         None | Some(Value::Null) => {}
         Some(Value::String(s)) if s.trim().is_empty() => {}
+        // cmd would run the first line and leave the rest out
+        Some(Value::String(s)) if s.trim().contains(['\n', '\r']) => {
+            return Err(format!("{}: gate.test.command has more than one line; join its commands with &&", project_file.display()));
+        }
         Some(Value::String(s)) => return Ok(Some(TestCommand { command: s.clone(), from: "project", dir: folder.to_path_buf(), one_name: false })),
         Some(_) => return Err(format!("{}: gate.test.command must be a string (a shell command that runs the project's tests)", project_file.display())),
     }
     Ok(game.map(|g| TestCommand { command: g.test(), from: "package.blood", dir: g.home, one_name: true }))
-}
-
-/// How gate's messages name a run of the Jest specs in Studio, and how they name it in a project
-/// with a test command of its own, where `gate test` alone runs that command.
-const STUDIO_RUN: [(&str, &str); 6] = [
-    ("plain gate test", "gate test --tier studio"),
-    ("Plain gate test", "gate test --tier studio"),
-    ("gate test (Studio)", "gate test --tier studio"),
-    ("gate test without --copy", "gate test --tier studio"),
-    ("without --copy they get", "with --tier studio they get"),
-    ("run it alone: gate test ", "run it alone: gate test --tier studio "),
-];
-
-/// `message` of a Jest run as it is right in such a project. It is put right where it is printed,
-/// not where it is written: a serve, which may be an older one, and the plugin write some of them.
-pub fn name_the_tier(message: &str) -> String {
-    STUDIO_RUN.iter().fold(message.to_string(), |m, (elsewhere, here)| m.replace(elsewhere, here))
 }
 
 impl TestCommand {
@@ -177,7 +164,7 @@ pub fn run(line: &str, dir: &Path, json_mode: bool, limit: Option<Duration>) -> 
     // a new folder, so that a report found there is this run's
     let scratch = std::env::temp_dir().join(format!("gate-test-{}", crate::engine::nonce()));
     if let Err(e) = std::fs::create_dir_all(&scratch) {
-        return Outcome::couldnt(format!("couldn't make {} for the tests' report: {e}", scratch.display()));
+        return Outcome::couldnt(format!("couldn't make {} for the tests' report: {e}. Make room there, or set TEMP (TMPDIR on a Mac or on Linux) to a folder that can be written", scratch.display()));
     }
     let file = scratch.join("report.json");
     let mut c = crate::land::shell(line);
@@ -195,7 +182,7 @@ pub fn run(line: &str, dir: &Path, json_mode: bool, limit: Option<Duration>) -> 
             let secs = limit.map_or(0, |l| l.as_secs());
             Outcome::couldnt(format!("the tests ran longer than --timeout {secs}, so gate stopped `{line}` and everything it had started. Give it more seconds, or leave --timeout out: there is no limit then"))
         }
-        Err(e) => Outcome::couldnt(format!("couldn't start the project's test command `{line}` in {}: {e}", dir.display())),
+        Err(e) => Outcome::couldnt(format!("couldn't start the project's test command `{line}` in {}: {e}. Try it there by hand; if it is wrong, change gate.test.command in the project file", dir.display())),
     };
     let _ = std::fs::remove_dir_all(&scratch);
     out
@@ -384,6 +371,9 @@ mod tests {
         write(&p, r#"{"gate": {"test": {"command": ["lune"]}}}"#);
         let e = plain(&p).unwrap_err();
         assert!(e.contains("default.project.json") && e.contains("gate.test.command must be a string"), "{e}");
+        write(&p, r#"{"gate": {"test": {"command": "lune run build\nlune run tests"}}}"#);
+        let e = plain(&p).unwrap_err();
+        assert!(e.contains("join its commands with &&"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -399,39 +389,13 @@ mod tests {
         assert!(!own.takes_no_jest_flags().contains("--tier studio"), "it has no specs to send anybody to");
         for (jest, inside, says) in [(true, false, "run gate test without them"), (true, true, "run gate test without them"), (false, true, INSIDE)] {
             let e = choose(&p, jest, inside).unwrap_err();
-            assert!(e.contains(says) && e.contains("`blood run -- test gym`"), "{e}");
+            assert!(e.contains(says), "{e}");
         }
         // the project's own line goes before it, and runs in the game's folder
         write(&p, r#"{"gate": {"test": {"command": "blood run -- quick gym"}}}"#);
         let own = choose(&p, false, false).unwrap().unwrap();
         assert_eq!((own.command.as_str(), own.from, own.dir), ("blood run -- quick gym", "project", d.join("games/gym")));
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Beside a command of the project's own every way to say "in Studio" names the tier: gate's
-    /// own sentences here, and those a serve sends.
-    #[test]
-    fn a_studio_run_goes_by_its_tier_beside_a_command() {
-        use crate::{copytest::ownership, engine};
-        let project = Path::new("C:/wt/default.project.json");
-        let refused = |worktree: Value, made: Value| {
-            let c = json!({"id": "a", "file": "C:/h/gate-a.rbxl", "sourcePlace": 1, "version": null, "base": "00", "worktree": worktree, "commit": null, "created": "2026-12-12T00:00:00Z", "project": made});
-            ownership(&serde_json::from_value(c).unwrap(), project, Some(Path::new("C:/wt"))).unwrap_err()
-        };
-        let mut said = vec![engine::TESTED_NOTE.to_string(), engine::INNER_LOOP_LINE.into(), engine::UNCONFIRMED_LINE.into(), engine::not_installed()];
-        said.extend([refused(json!(null), json!(null)), refused(json!("C:/other"), json!(null)), refused(json!("C:/wt"), json!(null)), refused(json!("C:/wt"), json!("C:/wt/places/a.project.json"))]);
-        for s in said {
-            let here = name_the_tier(&s);
-            assert!(here.contains("--tier studio"), "{here}");
-            for elsewhere in ["lain gate test", "gate test (Studio)", "without --copy"] {
-                assert!(!here.contains(elsewhere), "{here}");
-            }
-        }
-        assert_eq!(name_the_tier("run it alone: gate test TS/door.spec"), "run it alone: gate test --tier studio TS/door.spec");
-        // the runs it doesn't mean
-        for same in ["run gate test again", "gate test --tier engine", "Make the copy with gate copy new --tests"] {
-            assert_eq!(name_the_tier(same), same);
-        }
     }
 
     #[test]

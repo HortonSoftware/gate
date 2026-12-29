@@ -1045,9 +1045,8 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 /// Ends a command: in JSON mode one object on stdout, else the message on stderr.
 fn finish_err(json_mode: bool, code: i32, msg: impl std::fmt::Display) -> ! {
     release_held_lease();
-    let msg = said(&msg.to_string());
     if json_mode {
-        let mut v = json!({"error": msg, "exitCode": code});
+        let mut v = json!({"error": msg.to_string(), "exitCode": code});
         if IN_LAND.load(std::sync::atomic::Ordering::Relaxed) {
             // every `gate land --json` answer carries `state` (agents.md)
             v["state"] = json!(land_state(None, code));
@@ -1057,40 +1056,6 @@ fn finish_err(json_mode: bool, code: i32, msg: impl std::fmt::Display) -> ! {
         eprintln!("gate: {msg}");
     }
     std::process::exit(code)
-}
-
-/// Set by a `gate test` that was asked for the Jest specs by name in a project with a test command
-/// of its own. Plain `gate test` runs that command there, so gate names a run in Studio by its tier.
-static BESIDE_A_COMMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// `message` as it goes out. Only where something is printed, so that none goes through it twice.
-fn said(message: &str) -> String {
-    if BESIDE_A_COMMAND.load(std::sync::atomic::Ordering::Relaxed) {
-        gate::testcommand::name_the_tier(message)
-    } else {
-        message.to_string()
-    }
-}
-
-/// [`said`] for the messages in a test run's JSON. What the specs are called and say is theirs.
-fn said_in(v: &mut Value) {
-    const SPECS: [&str; 6] = ["tests", "failures", "suiteErrors", "files", "routed", "unconfirmed"];
-    match v {
-        Value::String(s) => *s = said(s),
-        Value::Array(a) => a.iter_mut().for_each(said_in),
-        Value::Object(o) => o.iter_mut().filter(|(k, _)| !SPECS.contains(&k.as_str())).for_each(|(_, v)| said_in(v)),
-        _ => {}
-    }
-}
-
-/// [`said`] for gate's own lines in a test run's text.
-fn said_lines(text: &str) -> String {
-    text.split_inclusive('\n').map(|l| if l.starts_with("gate: ") { said(l) } else { l.to_string() }).collect()
-}
-
-/// A line on stderr while a Jest run goes on.
-fn tell(message: String) {
-    eprintln!("gate: {}", said(&message));
 }
 
 fn no_serve(port: u16, e: impl std::fmt::Display) -> String {
@@ -1389,8 +1354,9 @@ fn main() {
                     }
                     run_own_tests(&own, paths, test_name_pattern, &file, timeout.map(|s| Duration::from_secs(s.max(1))), json)
                 }
-                let beside = matches!(gate::testcommand::choose(&file, false, false), Ok(Some(_)));
-                BESIDE_A_COMMAND.store(beside, std::sync::atomic::Ordering::Relaxed);
+                if !inside && matches!(gate::testcommand::choose(&file, false, false), Ok(Some(_))) {
+                    eprintln!("gate: this project has a test command of its own, so where a message says plain gate test, run gate test --tier studio");
+                }
             }
             let timeout = timeout.map_or(gate::testrun::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
             let tier = tier.unwrap_or(Tier::Studio);
@@ -4924,7 +4890,7 @@ fn run_own_tests(own: &gate::testcommand::TestCommand, paths: Vec<String>, name:
 fn run_tests(paths: &[String], name: Option<String>, project: Option<PathBuf>, timeout: Duration, wait: bool, copy: Option<Option<String>>, (sound, force): (bool, bool), json_mode: bool, port: u16, note: Option<String>) -> ! {
     let started = Instant::now();
     if let (Some(n), false) = (&note, json_mode) {
-        tell(format!("WARNING: {n}"));
+        eprintln!("gate: WARNING: {n}");
     }
     let project = test_project(project, json_mode);
     let cwd = std::env::current_dir().unwrap_or_else(|e| finish_err(json_mode, 1, format!("can't read the current folder: {e}")));
@@ -4955,10 +4921,9 @@ fn run_tests(paths: &[String], name: Option<String>, project: Option<PathBuf>, t
         run["tested"] = tested.unwrap_or(Value::Null);
         run["exitCode"] = json!(code);
         run["ms"] = json!(started.elapsed().as_millis() as u64);
-        said_in(&mut run);
         println!("{run}");
     } else {
-        print!("{}", said_lines(&test_text(&run, code)));
+        print!("{}", test_text(&run, code));
     }
     std::process::exit(code);
 }
@@ -5064,7 +5029,7 @@ fn studio_wait(port: u16, id: &str, json_mode: bool, timeout: Duration) -> Resul
     let mut warn = |v: &Value| {
         for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if !json_mode && !warned.iter().any(|s| s == w) {
-                tell(format!("WARNING: {w}"));
+                eprintln!("gate: WARNING: {w}");
                 warned.push(w.to_string());
             }
         }
@@ -5291,7 +5256,7 @@ fn run_engine_tests(paths: &[String], name: Option<String>, project: Option<Path
         if !up {
             studio = engine::Studio::Skipped(format!("serve not running on 127.0.0.1:{port}"));
             if !json_mode {
-                tell(format!("no gate serve on 127.0.0.1:{port}: the {} routed files weren't run in Studio (start serve, or run plain gate test)", routed.len()));
+                eprintln!("gate: no gate serve on 127.0.0.1:{port}: the {} routed files weren't run in Studio (start serve, or run plain gate test)", routed.len());
             }
         } else {
             let groups = engine::studio_groups(&specs, &routed);
@@ -5322,7 +5287,7 @@ fn run_engine_tests(paths: &[String], name: Option<String>, project: Option<Path
                     // counts as serve down: the engine results stand
                     Err(StudioErr::NotStarted(e)) if o.follow == Follow::IfServe => {
                         if !json_mode {
-                            tell(format!("serve didn't start the Studio run ({e}): the routed files weren't run in Studio"));
+                            eprintln!("gate: serve didn't start the Studio run ({e}): the routed files weren't run in Studio");
                         }
                         json!({"ran": false, "reason": e})
                     }
@@ -5344,7 +5309,7 @@ fn run_engine_tests(paths: &[String], name: Option<String>, project: Option<Path
                         if let Some(why) = skip {
                             let w = format!("sharedDataModel: {file} failed to load beside other spec files ({why}); run it alone: gate test {file}");
                             if !json_mode {
-                                tell(format!("WARNING: {w}"));
+                                eprintln!("gate: WARNING: {w}");
                             }
                             warnings.push(w);
                             continue;
@@ -5369,7 +5334,7 @@ fn run_engine_tests(paths: &[String], name: Option<String>, project: Option<Path
                         value = engine::rerun_merged(&value, file, &alone);
                         if let Some(e) = alone["error"].as_str() {
                             if !json_mode {
-                                tell(format!("running {file} alone in Studio failed: {e}"));
+                                eprintln!("gate: running {file} alone in Studio failed: {e}");
                             }
                             alone_failed.push((file.clone(), e.to_string()));
                         }
@@ -5425,12 +5390,11 @@ fn run_engine_tests(paths: &[String], name: Option<String>, project: Option<Path
     out.insert("warnings".into(), json!(warnings));
     out.insert("exitCode".into(), json!(code));
     out.insert("ms".into(), json!(started.elapsed().as_millis() as u64));
-    let mut out = Value::Object(out);
+    let out = Value::Object(out);
     if json_mode {
-        said_in(&mut out);
         println!("{out}");
     } else {
-        print!("{}", said_lines(&engine::text(&out, code)));
+        print!("{}", engine::text(&out, code));
     }
     std::process::exit(code);
 }

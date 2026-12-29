@@ -346,7 +346,9 @@ impl Item {
         let default = db().classes.get(self.class.as_str()).and_then(|c| db().find_default_property(c, name));
         let Some(t) = (if size { say_size(v) } else { say(v, enum_name) }) else {
             if default.is_some_and(|d| d != v) {
-                self.unsaid.push(format!(":{name} ({:?})", v.ty()));
+                // `MaxForce` is often a number without end
+                let what = if let Variant::Float32(n) = v { n.to_string() } else { format!("{:?}", v.ty()) };
+                self.unsaid.push(format!(":{name} ({what})"));
             }
             return;
         };
@@ -1108,6 +1110,7 @@ Workspace :AuthorityMode="Server"
   Beam SpotLight :Enabled=false :Range=24
   Start SpawnLocation @0,0,0 :Size=1,1,1 :TeamColor="Bright red"
   Pull AlignPosition :Responsiveness=200
+    -- not in this text: :MaxForce (inf)
   Tick Script
   Go TextButton :Visible=false
 "#;

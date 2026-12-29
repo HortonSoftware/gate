@@ -190,7 +190,7 @@ pub fn read(project_file: &Path, ids: &[String], all: bool) -> Result<Outline, S
     // a slip in its name, or a file that is gone, would read as a place with nothing in it
     if !world.dir.is_dir() {
         return Err(format!(
-            "{file}: the folder that gate.world names, {}, isn't there. Fix the name, or take the folder from main; in a new game the first gate world add <path> (e.g. Workspace.Map.Harbor) makes it",
+            "{file}: the folder that gate.world names, {}, isn't there. Fix the name, or take the folder from main. A new game gets it with its first gate world add <path> (e.g. Workspace.Map.Harbor); one without units yet keeps a units.json with [] in it there",
             world.dir.display()
         ));
     }
@@ -1211,11 +1211,16 @@ StarterGui
         let e = text().unwrap_err();
         assert!(e.contains("units.json is missing") && e.contains("from main"), "{e}");
         // a new game's world has nothing in it yet
+        let empty = "-- what stands in the place, written by gate world tree\n-- no units yet\nWorkspace :Gravity=60\n";
         std::fs::remove_dir_all(world.join("units")).unwrap();
-        assert_eq!(text().unwrap(), "-- what stands in the place, written by gate world tree\n-- no units yet\nWorkspace :Gravity=60\n");
+        assert_eq!(text().as_deref(), Ok(empty));
+        // git keeps no empty folder, so the error says what a game without units does
         std::fs::remove_dir_all(&world).unwrap();
         let e = text().unwrap_err();
-        assert!(e.contains("gate.world") && e.contains("isn't there") && e.contains("gate world add"), "{e}");
+        assert!(e.contains("gate.world") && e.contains("isn't there") && e.contains("gate world add") && e.contains("a units.json with []"), "{e}");
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("units.json"), "[]").unwrap();
+        assert_eq!(text().as_deref(), Ok(empty));
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 

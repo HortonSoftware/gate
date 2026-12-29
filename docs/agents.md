@@ -654,7 +654,7 @@ The lists of classes and properties are at the top of `src/world/outline.rs`.
 
 With unit ids (`gate world tree dock`) it writes only these units with the names above them: nothing the project file says, no terrain. `--out` writes the file only when the text changed, and says which it was.
 
-`--json`: `{units: [ids], lines, leftOut, text, out, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`.
+`--json`: `{units: [ids], lines, leftOut, text, out, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`. Git keeps no empty folder, so such a game has a `units.json` with `[]` in its world folder.
 
 ### Built units
 

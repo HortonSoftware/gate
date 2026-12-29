@@ -207,6 +207,12 @@ impl World {
         self.dir.join("units").join(format!("{id}.rbxm"))
     }
 
+    /// Whether any unit's file is there, declared or not.
+    pub fn has_unit_files(&self) -> bool {
+        let files = std::fs::read_dir(self.dir.join("units"));
+        files.into_iter().flatten().flatten().any(|f| f.path().extension().is_some_and(|x| x == "rbxm"))
+    }
+
     /// `units.json`; none yet is an empty list. Ids and paths are checked here, not only by
     /// `gate world add`: a merged or hand-edited id names a file (`units/<id>.rbxm`).
     pub fn load_units(&self) -> Result<Vec<UnitDecl>, String> {

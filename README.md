@@ -203,7 +203,7 @@ gate land --init                     # the first land of a place only (ask first
 gate land                            # every land after that
 ```
 
-`gate land` checks `main`'s tip out in `.gate/land-<placeId>`, builds it (`--build "<cmd>"`, else `gate.land.build` in the project file, else `package.json`'s `build` script, else `blood run -- build <game>` for a game written in Blood, else nothing for Luau), and pushes it into the shared place. The place must be open in Studio with the plugin connected. Then it writes a record into the place (`ServerStorage.GateLanded_<repoId>`), so every PC sees what was landed.
+`gate land` checks `main`'s tip out in `.gate/land-<placeId>`, builds it (`--build "<cmd>"`, else `gate.land.build` in the project file, else `blood run -- build <game>` for a game written in Blood, else `package.json`'s `build` script, else nothing for Luau), and pushes it into the shared place. The place must be open in Studio with the plugin connected. Then it writes a record into the place (`ServerStorage.GateLanded_<repoId>`), so every PC sees what was landed.
 
 - **It refuses rather than overwrite.** A land is refused whole, before anything is written, when `main` doesn't contain the last land, or when it would overwrite a live edit. Exit code 2, and the message says what to do. `--dry-run` shows the plan and writes nothing.
 - **One land at a time.** Lands take a lease in the place, so two PCs never land at once.
@@ -221,6 +221,7 @@ Parts and models can live in git as world units: one `world/units/<id>.rbxm` fil
 gate world add Workspace.Map.Harbor   # declare a unit and pull it from your copy
 gate world pull                       # after more edits in the copy
 gate world diff                       # what changed, in words
+gate world tree                       # what stands in the place, as text (--out place.txt keeps it)
 ```
 
 Add `"gate": {"world": "world"}` to the project file. `git diff` shows units as text. `gate land` lands every unit that changed, merged per property with live edits in the shared place. A property changed both in `main` and live is a clash, and the land is refused. See "World" and "World lands" in [docs/agents.md](docs/agents.md).

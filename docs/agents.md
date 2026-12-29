@@ -63,6 +63,7 @@ gate puts code from git into live Team Create places without overwriting anyone'
 | `gate world adopt <unit> --shared [--place <id>] [--wait <s>] [--project <file>] [--json] [--port]` | Take over a declared unit that is already in the shared place but no land of this repo put there (a land refuses it, naming this command): under the land lease, mark it there and give it ids, write what the place holds into `world/units/<id>.rbxm` and its sidecars, commit that (the world folder only) on the current branch and stamp it in the place's landed record, so the next land merges from it. Needs a landed record (`gate land --init --code-only` first) and a world folder with nothing uncommitted, and refuses a unit already stamped and one holding meshes or images made in that Studio and never uploaded (exit 2, the parts named; nothing marked, given an id, committed or stamped; a Gate plugin older than 1.8.0 there can't tell, and a warning says so). Merge the adopt commit into `main` before the next land: until then that land refuses the unit. While another land in this repo runs, or a land holds the lease, it waits (`--wait`, default 900 seconds, one budget for both; then exit 2, nothing changed). Writes ids into the shared place: with the person's yes. JSON: `{placeId, unit, stamp, commit, warnings, exitCode}`. |
 | `gate world merge <unit> [--ours \| --theirs] [--take <GateId>.<prop>=ours\|theirs]... [--dry-run] [--copy <id>] [--project <file>] [--json] [--port]` | Resolve a git conflict on a unit file (`git merge` left `world/units/<unit>.rbxm` unmerged) in your copy: base, ours and theirs from git, ours into the copy, theirs' changes applied per property, Studio's bytes pulled and the unit's files `git add`ed (you commit). Same-property clashes refuse until named. See "Unit file conflicts". |
 | `gate world assets [units...] [--dry-run] [--group <id> \| --user <id>] [--copy <id>] [--project <file>] [--json] [--port]` | Upload the meshes and images made in your copy (an `EditableMesh`/`EditableImage`, or a `CreateDataModelContentAsync` handle, in a `MeshContent`, `TextureContent`, ... under the units) as Roblox assets owned by the experience's owner, swap the asset ids in, pull the units and record the uploads in `world/assets.json`. An upload can't be undone: `--dry-run` lists what would be uploaded and as whom, and uploads and writes nothing. Copies only. See "Assets". |
+| `gate world tree [units...] [--out <file>] [--all] [--project <file>] [--json]` | What stands in the place, as text with one line an instance: every unit of this worktree and what the project file says itself. For people, for tests that run outside Studio, and for `git diff`. Reads files only: no copy, no serve, no Studio. See "The place as text". |
 | `gate world textconv <file>` | A unit file or a terrain `.vox` as text: git's diff driver for `world/**/*.rbxm` and `world/terrain/*.vox` (set up by `add`/`pull`). |
 | `gate skill install [--path <dir>] [--json]` | Write the `roblox-gate` agent skill (`SKILL.md` and `scripts/`) into `~/.claude/skills/roblox-gate` (or `--path`). Files already current are left alone; other files in the folder are kept. |
 | `gate upload <file>... [--project <file>] [--dir <folder>] [--asset-type Image\|Model\|Audio\|Video] [--group <id> \| --user <id>] [--json]` | Stage asset files for Studio MCP's `open_cloud_invoke` in the one folder the person approved (`~/RobloxUploads`; `--dir` or `GATE_UPLOAD_DIR` move it) and print the exact call per file. A file whose sha256 the project's `gate-uploads.json` records prints its asset id and stages nothing. No serve, no Studio, no network. See "Uploading files". |
@@ -622,6 +623,57 @@ Parts, models and other instances (not scripts; a service's own values, like `Li
 
 - **Joints to outside the unit** (a `Weld` or `Motor6D` whose other part is in another unit or nowhere in one): Studio's serialization drops such a joint whole, so `pull` records each in `units/<id>.joints.json` (`{class, name, parent, part0, part1, c0, c1, enabled}`; parts as `gid:<GateId>` inside, a path outside) and warns. A recorded joint whose outside part the copy (or the shared place, with `--from shared`) lacks can't be there, so a pull keeps it, with a warning; one that is gone while its parts are there was deleted, and the pull drops it. After a land or push writes the unit, a recorded joint whose parent lacks one of that name and class is made again, so a weld across units survives inserts, replaces and merges, and a land makes the joints `main` added since the last land. A joint `main` changed (other parts, `C0`/`C1`) or removed is not changed or removed in the shared place: do that live, with the person's yes. (`WeldConstraint` serializes with nil and travels as a reference instead.)
 
+### The place as text
+
+`gate world tree` writes what stands in the place with one instance a line, read from the files of the worktree (committed or not): every unit, and what the project file says itself. What neither holds isn't in it, and isn't counted either: what people built live in the shared place, and what you built in a copy and didn't pull. Look into a copy, or the shared place, for that before you build where the text has nothing. The command needs no copy, no serve and no Studio, so it runs anywhere. A person or an agent reads there what the place holds, a script or a test outside Studio can load it, and kept in git beside the project file (`gate world tree --out place.txt`, again after each `gate world pull`) its `git diff` says what a change to a unit did to the place.
+
+```
+-- what stands in the place, written by gate world tree
+-- 12 boxes of terrain
+StarterPlayer Credits=500
+Workspace :Gravity=60
+  Pier Part @0,3,-140 :Size=400,4,10
+  Dock Model #Dock @-20,3,-10 Reach=90
+    Board Part @-20,8,2 :Size=12,8,1
+      Face SurfaceGui
+        Sign TextLabel :Text="Ring for the ferry."
+    Ferry Model #Ferry @0,3,-20 :Orientation=0,90,0 Captain="Ada"
+      Seat Seat @0,9,-20 :Size=2,1,2
+      Bell ProximityPrompt :ActionText="Ring" :HoldDuration=0.5
+    -- 96 more
+```
+
+**The form** is fixed, since programs read it:
+
+- A line is `Name Class`, two spaces deeper than its parent. Then, each after a space: `#Tag` for each tag, `@x,y,z` where it stands, `:Orientation=x,y,z` in degrees when it is turned, `:Name=value` for a property, `Name=value` for an attribute. A service is its class alone.
+- Values: `true`, `false`, a number in its shortest form, `x,y,z` for a `Vector3` or a `Color3` (red, green, blue, each 0 to 1), or a text in quotes, where `\q` is a quote, `\l` a new line and `\\` a backslash. An enum is the name of its item as a text (`:KeyboardKeyCode="Q"`), a `BrickColor` its name.
+- A name or a tag that isn't only letters (A to Z), digits, `_` and `-`, or that begins with `--`, stands in quotes like a text: `"Left Arm" Part`.
+- A line that begins with `--` is a comment. A blank line means nothing.
+- `@` is in studs: a part's own position, a model's pivot as Roblox has it (its `PrimaryPart`'s, else the one saved with the model, else the middle of its parts), an attachment's place in the world. Positions and sizes have three decimals at most, degrees two.
+- The order is that of the files: the nodes of the project file, then the units as `units.json` lists them, children as Studio does. The same files give the same bytes, with LF line ends.
+
+**An instance has a line** when it
+
+- has a tag or an attribute (gate's own marks don't count, nor do Roblox's own `RBX..` and the geometry lint's `IntentionalFloat` and `IntentionalOverlap`; they are never written),
+- is of a class that does something: a prompt, a seat, a light, a sound, a constraint, a spawn, a text or a button, an emitter, a value, a script, and every class that isn't known to be only a shape, a look or a holder,
+- stands by itself: a unit's root, and a part right in a service or a Folder, where people keep named spots. In a unit's Folder a part that nobody can see or bump into always is one. Of the others there the first of each name has a line, and the rest of that name are only counted. So is a part that nothing can bump into or touch (`CanCollide` and `CanTouch` off), whatever its name: it is there to be looked at. A tag gives any of them a line,
+- is an attachment that nothing in the unit is tied to, a named spot too,
+- or holds one of these.
+
+In a model with a `Humanoid` the attachments, the constraints and the values that Roblox scales a body by (`OriginalSize`, `HeadScale`, ..) are its bones and get none.
+
+The rest is counted where it stands, one step deeper: `-- 96 more`. `--all` gives every instance a line. What Studio grows by itself (a `ProceduralModel`'s `GeneratedFolder`) is neither written nor counted, nor is what a `$path` maps: that is code and built output.
+
+**A property is written** when it matters to what the thing does or where it is, isn't the class's default, and is one of the values above. A part's `Size` is written always (of a part in the project file only when it is stated there), `CanCollide` when it is false. Looks (colour, material, transparency, fonts, brightness, volume) and bookkeeping (`Anchored`, ids, collision groups) are left out. An attribute or a property of another kind (a `CFrame`, a `UDim2`, a number without end) and a text over 1,000 characters are named in a comment: `-- not in this text: Offset (CFrame)`.
+
+**A node with a `$path`** has a line for what the project file itself says of it (`$properties`, `$attributes`, a node inside it). Its class is the one that the file or folder gives, as in a push: `Main Script :RunContext="Client"`. When nothing is there yet (output before its build), the class is written as `Instance`, which everything is, and such a comment says why and names the properties: `-- not in this text: its class (out/Main.server.luau isn't there), :RunContext`.
+
+The lists of classes and properties are at the top of `src/world/outline.rs`.
+
+With unit ids (`gate world tree dock`) it writes only these units with the names above them: nothing the project file says, no terrain. `--out` writes the file only when the text changed (line ends don't count), and says which it was.
+
+`--json`: `{units: [ids], lines, leftOut, text, out, written, exitCode}`. `lines` counts the instances with a line, `leftOut` those that are only counted, `out` is the file given with `--out`, else null, and `written` says whether it changed. Exit 1 with `{error, exitCode}` for an unknown id (the error lists the known ones), a unit file or `units.json` that is missing or can't be read, and a project without a world folder, or with one that isn't there; the file given with `--out` then stays as it was. A world that has no units yet is no error: the text says `-- no units yet`. Git keeps no empty folder, so such a game has a `units.json` with `[]` in its world folder.
+
 ### Built units
 
 Units a builder script makes (`tools/**`, delivered by `gate push`) go out of date when the code they were built from changes, in any place. Declare each in the place's project file, beside `"world"`:
@@ -899,7 +951,7 @@ Exit codes: **0** ok (approximations are not failures), **1** error (the file ca
 The record lives in the place, so every PC in the Team Create session sees the same one: a land from another clone of the repo is checked against what this one landed. `repoId` is the first 12 hex of the repo's root commit (every clone of one history computes the same one), or the project file's `"gate": {"repoId": "<letters, digits, _>"}` for a history that was rewritten. A place with no record yet falls back to the local ref once, then gets a record.
 
 - **The place:** `--place`, else the one place in `main`'s project `servePlaceIds`. The shared place has to be open in Studio with the Gate plugin connected, as for `gate push` (exit 1 otherwise: hand in without landing and say so).
-- **The build:** `--build "<cmd>"` (`""` for none), else the project file's `"gate": {"land": {"build": "<cmd>"}}`, else `bun install && bun run build` (`npm install && npm run build` without `bun.lock`) when the nearest `package.json` (from the project file's folder up to the repo root, so a multi-place repo's root one counts) has a `build` script, run in that `package.json`'s folder, else `blood run -- build <game>` for a game written in Blood (see "Games written in Blood"), else none (Luau). Its output goes to stderr.
+- **The build:** `--build "<cmd>"` (`""` for none), else the project file's `"gate": {"land": {"build": "<cmd>"}}`, else `blood run -- build <game>` for a game written in Blood (see "Games written in Blood"), else `bun install && bun run build` (`npm install && npm run build` without `bun.lock`) when the nearest `package.json` (from the project file's folder up to the repo root, so a multi-place repo's root one counts) has a `build` script, run in that `package.json`'s folder, else none (Luau). Its output goes to stderr.
 - **First land of a place:** `gate land` exits 2 with "has never been landed ... Run `gate land --init` once" (only when the place has no record and the repo no local ref). `--init` treats what the place holds now as landed and lands `main`. No yes is needed for an empty place (only Roblox's defaults) the person gave this project; ask before the first `--init` into a place that holds someone's work or isn't yours to use. A second PC never needs `--init`: the place's record is there.
 - **Direct pushes:** `gate push` into a landed place still works but warns (`warnings`, stderr), naming the last land and who made it: anything it changes that `main` lacks, the next land of a new `main` (or `gate land --again`) overwrites. For a hotfix, put it in `main` and land.
 - **Provenance (Layer 3):** every script a land writes gets `GateLand = <repoId>:<main sha>` beside `GateHash` (plain and copy pushes never set it). Before writing, a land checks each script it would replace, swap or delete: if its `GateLand` is from another repo, from a commit this clone lacks (after one `git fetch` of its remotes), or from a commit `main` doesn't contain (a land that went in while this one read a stale record, or a forced one), that script is refused unless Studio already holds `main`'s text (then it is only restamped as this land's), and the whole land is refused before anything is written (`wholeRefused`). `--partial` (the person's yes) lands the other scripts; the record still doesn't move. `--force` stamps but skips this check, as it skips the guard. A `GateLand` that isn't `<repoId>:<40 hex>` (edited by hand) refuses too. World units don't carry `GateLand`: they merge against the record's stamp instead.
@@ -916,9 +968,10 @@ The record lives in the place, so every PC in the Team Create session sees the s
 gate knows a game made with [Roblox Transfusion](https://github.com/HortonSoftware/roblox-transfusion) by its files: the project file stands in `games/<game>/`, beside a `package.blood` that takes the framework's words (`Dep { name: "place" }`), and the repo's top has a `package.blood` that starts the framework's command (`entry: "start.main"`).
 
 - **The build** is `blood run -- build <game>`, run at the repo's top. No `gate.land.build` line is needed. One that is there still decides, and so do `--build` and a `package.json` beside the project file.
-- **`blood` has to be on the PATH** of whoever lands or tests. Without it the land stops before the build (exit 1, nothing pushed) and says so, and so does `gate test`.
+- **`blood` has to be on the PATH** of whoever lands or tests. Without it a land that picked this build itself stops before it (exit 1, nothing pushed) and says what to install, and so does `gate test`. With a `gate.land.build` line, that line fails.
 - **The tests** play outside Studio: `gate test` runs `blood run -- test <game>`, at the repo's top. No line in the project file is needed (a `gate.test.command` there goes before it), and no `gate serve`, copy or build. The command takes one text to pick tests with, so `gate test door -t "at night"` plays the tests with `door at night` in their name. The first run on a computer builds a compiler, which can take a quarter of an hour. Such a game has no Jest specs: `--copy` and `--tier` are exit 1. A copy is for looking at the game and for its world. Without one don't `gate push`: that goes into the shared place, unless the project file has `"requireCopy": true` in its `gate` object and gate refuses it. Test, commit, merge and `gate land`.
-- **The build's output isn't in git** (`games/<game>/.out`). A command that reads the project before it is built (`gate push`, `gate copy new`, `gate serve add`) exits 1 with `... points at ..., which doesn't exist; the game's build writes it: run ...`: run that command, then the same one again.
+- **The build's output isn't in git** (`games/<game>/.out`), so build in a new worktree before you deliver. `gate push` and `gate serve add` exit 1 before that with `... points at ..., which doesn't exist; the game's build writes it: run ...`: run that command, then the same one again. `gate copy new` doesn't read what the project maps, so it makes the copy all the same; the first push into it then says `firstPush.state: "failed"` in `gate copy list --json`: build, then `gate push`.
+- A land with an empty `--build` or `gate.land.build` has nothing to land (exit 1, nothing pushed).
 - Everything else is as for any project. Run gate in `games/<game>`, where the project file is.
 
 ### What to do when land refuses

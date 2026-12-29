@@ -1079,7 +1079,9 @@ fn edit_by_hand(r: &Rig, dir: &Path, path: &str, text: &str) {
     let t = std::time::Instant::now();
     while t.elapsed() < patience(Duration::from_secs(5)) {
         let pf = gate::server::canonical(&dir.join("default.project.json")).unwrap();
-        let (_, v) = post(&format!("http://127.0.0.1:{}", r.port), "/gate/push", json!({"project": pf.to_string_lossy(), "dryRun": true, "place": 3}));
+        // asked as a land asks, so that a project that takes only lands answers too
+        let land = json!({"repoId": "test", "sha": "a".repeat(40), "branch": "main", "check": false});
+        let (_, v) = post(&format!("http://127.0.0.1:{}", r.port), "/gate/push", json!({"project": pf.to_string_lossy(), "dryRun": true, "place": 3, "land": land}));
         if v["studioEdits"].as_array().is_some_and(|l| l.iter().any(|e| e["path"] == path)) {
             return;
         }
@@ -1113,6 +1115,35 @@ fn a_land_names_what_was_edited_in_studio_and_keeps_it() {
     assert_eq!((code, v["state"].as_str(), &v["studioEdits"]), (0, Some("alreadyLanded"), &json!([])), "{v}");
     let (code, v, _) = gate_json(&r, &repo, &["land", "--again"]);
     assert_eq!((code, &v["studioEdits"]), (0, &named), "{v}");
+}
+
+/// The push a land prints under a named edit does what it says when it is run as printed. A project
+/// that takes only lands into the shared place gets none, because gate refuses it.
+#[test]
+fn a_land_offers_a_push_over_an_edit_only_where_gate_takes_it() {
+    let (a, edited) = ("ReplicatedStorage.TS.A", "-- quick fix\nreturn 'a'\n");
+    for (policy, takes) in [(json!({}), true), (json!({"workflow": "solo"}), false)] {
+        let repo = project_repo(json!({"gate": policy}));
+        let r = rig(repo.clone());
+        let (code, v, _) = gate_json(&r, &repo, &["land", "--init"]);
+        assert_eq!(code, 0, "{v}");
+        edit_by_hand(&r, &repo, a, edited);
+        commit(&repo, "out/B.luau", "return 'b'\n");
+        let out = gate_cmd(&repo, &["land", "--port", &r.port]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains("  Bring such an edit into the source and land it"), "{text}");
+        assert_eq!(text.contains("  gate push --place 3 --force (from a build of main) writes"), takes, "{text}");
+        assert_eq!(text.contains("gate push"), takes, "{text}");
+
+        let push = ["push", "--place", "3", "--force"];
+        let (code, v, _) = gate_json(&r, &repo, &[&push[..], &["--dry-run"]].concat());
+        let listed = v["plan"].as_array().is_some_and(|l| l.contains(&json!({"op": "update", "path": a})));
+        assert_eq!((code, listed), if takes { (0, true) } else { (2, false) }, "{v}");
+        assert_eq!(src(&r, a).as_deref(), Some(edited), "a dry run writes nothing");
+        let (code, v, _) = gate_json(&r, &repo, &push);
+        assert_eq!((code, src(&r, a).as_deref()), if takes { (0, Some("return 'a'\n")) } else { (2, Some(edited)) }, "{v}");
+    }
 }
 
 /// A game in Blood: the line somebody has to change, from the map that main's build leaves beside

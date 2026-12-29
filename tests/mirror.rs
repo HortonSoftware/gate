@@ -1056,7 +1056,7 @@ fn cli_push_names_a_script_edited_in_studio_that_the_project_didnt_change() {
         let (code, out, _) = run(&[]);
         assert_eq!(code, 0);
         assert!(out.contains("kept as edited in Studio (the project's version hasn't changed): ReplicatedStorage.TS.A, line 2 of out/A.luau\n"), "{out}");
-        assert!(out.contains("gate push --force"), "{out}");
+        assert!(out.contains("  gate push --place 3 --force writes the whole project over what was edited in that place"), "{out}");
     }
     // the project takes the edit over: nothing is left to name
     write_project(&repo, &[3], &[("A.luau", "local a = 1\nlocal b = 20 -- faster\nreturn a + b\n"), ("B.luau", "return 'b'\n")]);

@@ -3401,6 +3401,28 @@ mod tests {
         assert!(p.studio_edits.is_empty());
     }
 
+    /// An edit that was brought into the source is in the project once the build writes Studio's
+    /// lines, letter for letter. Lines that differ in anything clash, and a land is refused whole,
+    /// until Studio holds them as the project does, or as gate wrote them.
+    #[test]
+    fn an_edit_brought_into_the_source_clashes_until_the_lines_are_the_same() {
+        let o = objects();
+        let (base, built) = ("local speed = 16\nreturn speed\n", "local speed = 24\nreturn speed\n");
+        let stamp = Some(o.put(base).unwrap());
+        let d = desired(&[("ReplicatedStorage.TS.A", "ModuleScript", Some(built))]);
+        let with = |studio: &str| plan(&d, &live(&[(1, "ReplicatedStorage.TS.A", "ModuleScript", studio, stamp.clone())]), &o, PushOpts::default());
+        for studio in ["local speed = 24 -- faster\nreturn speed\n", "local speed  = 24\nreturn speed\n"] {
+            let p = with(studio);
+            assert!(p.ops.is_empty() && p.refuses_land(), "{:?}", p.ops);
+            assert_eq!((p.refused[0].conflicts[0].base.as_str(), p.refused[0].conflicts[0].git.as_str()), ("local speed = 16\n", "local speed = 24\n"));
+        }
+        for studio in [built, base] {
+            let p = with(studio);
+            assert_eq!(kinds(&p), ["put ReplicatedStorage.TS.A"]);
+            assert!(p.refused.is_empty() && p.studio_edits.is_empty(), "{:?}", p.refused);
+        }
+    }
+
     /// (line, the project's side, Studio's side) of each edit.
     fn edits(project: &str, studio: &str) -> Vec<(usize, String, String)> {
         text_edits(project, studio).0.into_iter().map(|e| (e.line, e.project, e.studio)).collect()

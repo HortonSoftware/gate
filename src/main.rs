@@ -3866,10 +3866,33 @@ fn studio_edits_text(r: &Value) -> String {
     for x in r["studioEdits"].as_array().into_iter().flatten() {
         out += &format!("  kept as edited in Studio (the project's version hasn't changed): {}, {}\n", x["path"].as_str().unwrap_or("?"), edited_at(x));
     }
-    if !out.is_empty() {
-        out += "  Bring such an edit into the source and land it, or overwrite it with gate push --force (in a copy freely, in the shared place only with the person's yes).\n";
+    if out.is_empty() {
+        return out;
+    }
+    let (land, at, first) = if r["copy"].is_string() {
+        ("", "copy", " to see what it writes")
+    } else {
+        (" and land it, or have the person change it back in Studio", "place", ", and get the person's yes to all it lists")
+    };
+    out += &format!("  Bring such an edit into the source{land}.\n");
+    if let Some(push) = force_push(r) {
+        out += &format!("  {push} writes the whole project over what was edited in that {at}, not only over these: add --dry-run first{first}.\n");
     }
     out
+}
+
+/// The push that overwrites the edits report `r` names. It says into which place or copy, because a
+/// plain `gate push` goes into the worktree's copy when it has one. None where gate refuses it: in
+/// the shared place of a project that takes only lands there.
+fn force_push(r: &Value) -> Option<String> {
+    if let Some(c) = r["copy"].as_str() {
+        return Some(format!("gate push --copy {c} --force"));
+    }
+    let policy = gate::project::DeliveryPolicy::read(Path::new(r["project"].as_str()?)).ok()?;
+    policy.check_shared(None).ok()?;
+    // a landed place holds that branch, and the worktree somebody pushes from may hold another
+    let from = r["branch"].as_str().map(|b| format!(" (from a build of {b})")).unwrap_or_default();
+    Some(format!("gate push --place {} --force{from}", r["placeId"]))
 }
 
 /// The `source` of an edit or a clash, when it names a line (`games/gym/mech.blood:41`).
@@ -5540,7 +5563,7 @@ mod tests {
     }
 
     /// One line for each script somebody edited in Studio, where the source's own line stands in
-    /// place of the compiled one, and one sentence on what to do.
+    /// place of the compiled one, and what to do under them.
     #[test]
     fn studio_edits_read_as_one_line_a_script() {
         let at = |line: u64, source: Value| json!({"line": line, "source": source, "project": "a\n", "studio": "b\n"});
@@ -5561,7 +5584,7 @@ mod tests {
         let t = studio_edits_text(&r);
         assert_eq!(t.lines().count(), 3, "{t}");
         assert!(t.starts_with("  kept as edited in Studio (the project's version hasn't changed): S.A, line 12 of out/server/Main.server.luau\n"), "{t}");
-        assert!(t.contains("S.A, games/gym/mech.blood:41\n") && t.contains("gate push --force") && t.contains("the person's yes"), "{t}");
+        assert!(t.contains("S.A, games/gym/mech.blood:41\n  Bring such an edit into the source"), "{t}");
         // nothing edited, or a serve that doesn't say: no line, and an empty list
         r["studioEdits"] = json!([]);
         assert_eq!(studio_edits_text(&r), "");
@@ -5573,6 +5596,38 @@ mod tests {
         let clash = |source: Value| conflicts_text(&json!({"conflicts": [{"line": 3, "source": source, "base": "a\n", "studio": "b\n", "git": "c\n"}]}));
         assert!(clash(json!("games/gym/mech.blood:41")).starts_with("    clash at Studio line 3 (games/gym/mech.blood:41):\n"));
         assert!(clash(json!("src/Shop.ts")).starts_with("    clash at Studio line 3:\n"));
+    }
+
+    /// The push that would overwrite the edits names the place or copy the report is about, and says
+    /// that it takes every other edit too. It isn't offered where gate refuses it: in the shared
+    /// place of a project that takes only lands there.
+    #[test]
+    fn a_push_over_studio_edits_is_offered_where_gate_takes_it_and_says_what_it_takes() {
+        let file = std::env::temp_dir().join(format!("gate-studio-edits-{}.project.json", std::process::id()));
+        let said = |policy: Value, target: Value| {
+            std::fs::write(&file, json!({"name": "t", "gate": policy, "tree": {}}).to_string()).unwrap();
+            let mut r = json!({"project": file, "studioEdits": [{"path": "S.A", "file": "out/A.luau", "edits": [{"line": 1}], "moreEdits": 0}]});
+            r.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
+            studio_edits_text(&r).split_once('\n').unwrap().1.to_string()
+        };
+        let source = "  Bring such an edit into the source and land it, or have the person change it back in Studio.\n";
+        let shared = json!({"placeId": 3, "copy": null});
+        assert_eq!(
+            said(json!({}), shared.clone()),
+            format!("{source}  gate push --place 3 --force writes the whole project over what was edited in that place, not only over these: add --dry-run first, and get the person's yes to all it lists.\n")
+        );
+        // after a land the place holds main, not the branch somebody works on
+        let landed = said(json!({"landBranch": "main"}), json!({"placeId": 3, "copy": null, "branch": "main"}));
+        assert!(landed.contains("  gate push --place 3 --force (from a build of main) writes the whole project over"), "{landed}");
+        for policy in [json!({"requireCopy": true}), json!({"workflow": "solo"}), json!({"workflow": "team"})] {
+            assert_eq!(said(policy, shared.clone()), source);
+        }
+        // a copy takes pushes, whatever the project says of the shared place
+        assert_eq!(
+            said(json!({"workflow": "solo"}), json!({"placeId": null, "copy": "boxes-7"})),
+            "  Bring such an edit into the source.\n  gate push --copy boxes-7 --force writes the whole project over what was edited in that copy, not only over these: add --dry-run first to see what it writes.\n"
+        );
+        let _ = std::fs::remove_file(&file);
     }
 
     /// Who can be heard is said above the copies, from what an older serve sends too.

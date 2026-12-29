@@ -656,7 +656,7 @@ Workspace :Gravity=60
       -- 1 more
 "#;
     let (code, v, err) = run(&home, &dir, &["world", "tree", "--json"], &[]);
-    assert_eq!((code, &v), (0, &json!({"units": ["buoy", "dock"], "lines": 6, "leftOut": 1, "text": want, "out": null, "exitCode": 0})), "{err}");
+    assert_eq!((code, &v), (0, &json!({"units": ["buoy", "dock"], "lines": 6, "leftOut": 1, "text": want, "out": null, "written": false, "exitCode": 0})), "{err}");
     let words = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_gate")).args(["world", "tree"]).args(args).current_dir(&dir).env("USERPROFILE", &home).env("HOME", &home).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -673,8 +673,14 @@ Workspace :Gravity=60
     assert_eq!(words(&["--out", "place.txt"]), "place.txt is up to date: 6 instances, 1 more only counted\n");
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
     let (_, v, _) = run(&home, &dir, &["world", "tree", "--all", "--out", "place.txt", "--json"], &[]);
-    assert_eq!((&v["out"], &v["lines"], &v["leftOut"]), (&json!("place.txt"), &json!(7), &json!(0)), "{v}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), v["text"].as_str().unwrap());
+    assert_eq!((&v["out"], &v["written"], &v["lines"], &v["leftOut"]), (&json!("place.txt"), &json!(true), &json!(7), &json!(0)), "{v}");
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // git may check it out with CRLF: still the same text
+    std::fs::write(&file, text.replace('\n', "\r\n")).unwrap();
+    let (_, v, _) = run(&home, &dir, &["world", "tree", "--all", "--out", "place.txt", "--json"], &[]);
+    assert_eq!(v["written"], json!(false), "{v}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\r\n"));
 
     // named units: only they and the names above them
     let one = "-- what stands in the place, written by gate world tree buoy\nWorkspace\n  Buoy Part @40,2.5,0 :Size=1,2,3\n";

@@ -115,20 +115,38 @@ fn kill_on_close(_child: &std::process::Child) -> Option<()> {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
+    use windows::Win32::System::Threading::{OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME};
 
-    /// A job (kill on close) with r-engine in it. The handle isn't inheritable, so only gate
-    /// holds it.
+    /// A job (kill on close) with r-engine in it, or a project's test command. The handle isn't
+    /// inheritable, so only gate holds it.
     pub struct Job(HANDLE);
 
     impl Job {
+        /// Starts `c` in a job of its own. It runs nothing until it is in there, so whatever it
+        /// starts is in there too.
+        pub fn start(c: &mut std::process::Command) -> Result<(std::process::Child, Job), String> {
+            let mut child = c.creation_flags(CREATE_SUSPENDED.0).spawn().map_err(|e| e.to_string())?;
+            let held = Job::holding(&child).and_then(|job| resume(child.id()).map(|()| job).map_err(|e| format!("let it run: {e}")));
+            match held {
+                Ok(job) => Ok((child, job)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(e)
+                }
+            }
+        }
+
         pub fn holding(child: &std::process::Child) -> Result<Job, String> {
             let job = Job(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|e| format!("create a job object: {e}"))?);
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -137,11 +155,11 @@ mod win {
                 SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32)
             }
             .map_err(|e| format!("set the job's limits: {e}"))?;
-            unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.map_err(|e| format!("put r-engine in its job: {e}"))?;
+            unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.map_err(|e| format!("put it in its job: {e}"))?;
             Ok(job)
         }
 
-        /// Ends r-engine and every process it started.
+        /// Ends the process and every one it started.
         pub fn kill(&self) {
             unsafe {
                 let _ = TerminateJobObject(self.0, 1);
@@ -154,6 +172,25 @@ mod win {
             unsafe {
                 let _ = CloseHandle(self.0);
             }
+        }
+    }
+
+    /// Lets the process `pid`, started suspended, run. std gives no handle to its thread.
+    fn resume(pid: u32) -> windows::core::Result<()> {
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?;
+            let mut t = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+            let mut next = Thread32First(all, &mut t);
+            while next.is_ok() && t.th32OwnerProcessID != pid {
+                next = Thread32Next(all, &mut t);
+            }
+            let _ = CloseHandle(all);
+            next?;
+            let thread = OpenThread(THREAD_SUSPEND_RESUME, false, t.th32ThreadID)?;
+            let was = ResumeThread(thread);
+            let failed = windows::core::Error::from_thread();
+            let _ = CloseHandle(thread);
+            if was == u32::MAX { Err(failed) } else { Ok(()) }
         }
     }
 }

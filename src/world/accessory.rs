@@ -190,7 +190,7 @@ fn near(a: &CFrame, b: &CFrame) -> bool {
 }
 
 /// `a * b` (`Matrix3` holds rows).
-fn mul(a: &CFrame, b: &CFrame) -> CFrame {
+pub(super) fn mul(a: &CFrame, b: &CFrame) -> CFrame {
     let m = &a.orientation;
     let row = |r: &Vector3, v: &Vector3| r.x * v.x + r.y * v.y + r.z * v.z;
     let apply = |v: &Vector3| Vector3::new(row(&m.x, v), row(&m.y, v), row(&m.z, v));

@@ -54,7 +54,7 @@ Use `bun` instead of `npm` if you prefer. `npm run build` must compile the game 
 
 ### Luau
 
-A plain Luau repo works too (`git init -b main`): put the scripts under `src/` and skip the build. `gate push` and `gate land` deliver `.luau` files as Rojo would. `gate test` needs Jest in the project ("Testing" in [agents.md](agents.md)).
+A plain Luau repo works too (`git init -b main`): put the scripts under `src/` and skip the build. `gate push` and `gate land` deliver `.luau` files as Rojo would. `gate test` needs Jest in the project, or a command that runs your tests outside Studio, named in the project file: `"gate": {"test": {"command": "lune run tests"}}` ("Testing" in [agents.md](agents.md)).
 
 ### Blood
 
@@ -69,7 +69,7 @@ blood run -- quick           # plays the tests, seconds after an edit
 blood run -- build           # the Luau, in games/harbour/.out
 ```
 
-gate knows such a game by itself: `gate land` builds it, and nothing has to be set up for that. Run every gate command of this guide in `games/harbour`, where its project file is.
+gate knows such a game by itself: `gate land` builds it, `gate test` plays its tests outside Studio, and nothing has to be set up for that. Run every gate command of this guide in `games/harbour`, where its project file is.
 
 ## 4. Write the project files
 
@@ -180,13 +180,23 @@ gate copy rm <task>                                # when the task is done
 git worktree add ../game-<task> -b <task> main
 cd ../game-<task>
 blood run -- quick "door"                          # after each edit: the tests with this word in their name
-blood run -- test                                  # before main: all of them, as the Luau that Roblox gets
+cd games/harbour                                   # gate runs where the project file is
+gate test                                          # before main: all of them, as the Luau that Roblox gets
 git merge main                                     # then test again
 git -C <main worktree> merge --ff-only <task>
-cd games/harbour && gate land                      # builds the game and delivers it
+gate land                                          # builds the game and delivers it
 ```
 
-Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. In `games/harbour`: `gate copy new --id <task>`, `gate studio up <task> --wait`, and after each `blood run -- build` a `gate push`.
+Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. Build first: `blood run -- build` at the top of the repo. Then in `games/harbour`: `gate copy new --id <task>` and `gate studio up <task> --wait`, and a `gate push` after each further build.
+
+The tests play in the place as text. Once the world is in git ("Building the world in git" below), gate writes that text from its files, beside the project file, and the game's tests know it as `PLACED` (`lib/GUIDE.md`, "Into Roblox"):
+
+```sh
+cd games/harbour
+gate world tree --out place.txt                    # again after each `gate world pull`, and commit it with the units
+```
+
+It has a line for whatever has a tag or an attribute, does something or marks a spot, and counts the rest. `git diff place.txt` shows what moved. A TypeScript or a Luau game can keep one too, for its own checks.
 
 `<task>` is 1-40 lowercase letters, digits and `-`, starting and ending with a letter or digit, and not starting with `test-` (gate keeps those for `gate test`).
 
@@ -200,6 +210,7 @@ Models and buildings can live in git as world units, built in a copy and landed 
 gate world add Workspace.Map.Harbor   # declare a unit and pull it from your copy
 gate world pull                       # after more edits in the copy
 gate world diff                       # what changed, in words
+gate world tree                       # what stands in the place, as text
 ```
 
 People can still build live in the shared place. gate merges their edits with the unit per property and refuses a real clash.

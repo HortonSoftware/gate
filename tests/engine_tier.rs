@@ -911,6 +911,20 @@ fn auto_without_r_engine_runs_plain_gate_test_in_studio() {
     assert!(r.batch.is_none());
 }
 
+/// Beside a `gate.test.command` plain `gate test` runs that command and looks at no spec, so a Jest
+/// run there says once how the one in Studio is asked for. Everything else reads as in any project.
+#[test]
+fn beside_a_test_command_a_jest_run_says_how_studio_is_asked_for() {
+    let said = [Value::Null, json!({"test": {"command": "exit 0"}})].map(|gate| {
+        let home = temp_home(if gate.is_null() { "words" } else { "words-command" });
+        let p = project(&home, &[("server/a", SPEC)], gate);
+        let r = cli(&home, &p, json!({"TS/a.spec": {"kind": "fail"}}), &["--tier", "engine", "--json"], &[]);
+        assert!(r.v["testedNote"].as_str().unwrap().contains("gate test (Studio)"), "{}", r.v);
+        r.stderr.lines().filter(|l| l.contains("gate test --tier studio")).count()
+    });
+    assert_eq!(said, [0, 1]);
+}
+
 #[test]
 fn workers_come_from_machine_wide_slots() {
     let home = temp_home("slots");

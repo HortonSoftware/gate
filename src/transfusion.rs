@@ -5,9 +5,11 @@
 //! its top starts. Its games stand in `games/<name>/`, each with a `package.blood` and a
 //! Rojo-format project file; `blood run -- build <name>` turns one into Luau in
 //! `games/<name>/.out`, which the project file maps. So `gate land` builds such a game without a
-//! `gate.land.build` line, and a push of one that isn't built says how to build it. The build also
-//! leaves maps, from the lines of that Luau back to the lines of Blood they were written in: an
-//! edit made in Studio is named by the line somebody has to change.
+//! `gate.land.build` line, and a push of one that isn't built says how to build it.
+//! `blood run -- test <name>` plays its tests outside Studio, and `gate test` runs that without a
+//! `gate.test.command` line. The build also leaves maps, from the lines of that Luau back to the
+//! lines of Blood they were written in: an edit made in Studio is named by the line somebody has to
+//! change.
 
 use std::path::{Path, PathBuf};
 
@@ -30,7 +32,29 @@ impl Game {
     pub fn build(&self) -> String {
         format!("blood run -- build {}", self.name)
     }
+
+    /// The shell command that plays its tests, run in `home`. One more argument picks those that
+    /// have it in their name; any further one is ignored.
+    pub fn test(&self) -> String {
+        format!("blood run -- test {}", self.name)
+    }
+
+    /// Why a Jest run of it is refused. `inside`: nobody asked for one by name, but this
+    /// `gate test` was started by the project's own test command (`testcommand::INSIDE`).
+    pub fn no_specs(&self, inside: bool) -> String {
+        if inside {
+            return format!("this gate test was started by the project's own test command ({} is set), where it means Jest specs, and a game written in Blood has none. Let that command run `{}` in {} instead", crate::testcommand::INSIDE, self.test(), self.home.display());
+        }
+        "a game written in Blood has no Jest specs, so --tier and --copy have nothing to run here. Its tests play outside Studio: run gate test without them".to_string()
+    }
 }
+
+/// What `gate workflow` tells whoever works on such a game: the words for "Test in a private copy",
+/// and a sentence for the end.
+pub const HANDOFF: (&str, &str) = (
+    "Test with gate test, which plays this game outside Studio and needs no copy",
+    " A private copy is required only for a push: make one for how the game looks and for its world.",
+);
 
 /// The game in `folder`: `<home>/games/<name>` with a `package.blood` that takes the framework's
 /// words (`Dep { name: "place" }`), below a `package.blood` that starts the command
@@ -46,12 +70,33 @@ pub fn game_in(folder: &Path) -> Option<Game> {
     (says(folder, r#"name:"place""#) && says(home, r#"entry:"start.main""#)).then(|| Game { home: home.to_path_buf(), name: name.to_string() })
 }
 
-/// For a file or folder a project maps and that isn't there: what makes it, when it is the
-/// output of such a game's build.
+/// For a file or folder a project maps and that isn't there: what to do, when it is the output of
+/// such a game's build.
 pub fn unbuilt(missing: &Path) -> Option<String> {
+    // a project read from its own folder names it as `./.out/..`, which doesn't say which game it is
+    let missing = std::path::absolute(missing).ok()?;
     let out = missing.ancestors().find(|p| p.file_name().is_some_and(|n| n == OUT))?;
     let game = game_in(out.parent()?)?;
+    if out.exists() {
+        // also right in the checkout of a land that has just built
+        return Some(format!("the game's last build didn't write it: run `{}` once more, and if it is still missing, the game no longer makes it, so take it out of the project file", game.build()));
+    }
     Some(format!("the game's build writes it: run `{}` in {}", game.build(), game.home.display()))
+}
+
+/// For a land that runs no build (`source`: what decided that, as in `land::Build`): why nothing of
+/// the game would land, and what to do. None: not such a game, or its output is there.
+pub fn no_build(project_folder: &Path, source: &str) -> Option<String> {
+    let game = game_in(project_folder)?;
+    if project_folder.join(OUT).exists() {
+        return None;
+    }
+    let why = match source {
+        "flag" => "--build is empty: leave it out",
+        "project" => "gate.land.build in the project file is empty: take it out",
+        _ => "the package.json beside the project file has no build script: take that file out, or give it one",
+    };
+    Some(format!("nothing was built, and this game's Luau comes from its build (`{}`). {why}, then land again", game.build()))
 }
 
 /// What a game's build left beside a file of Luau it made: the lines of Blood it was written in.
@@ -105,12 +150,12 @@ fn blood_line(map: &str, line: usize) -> Option<(&str, usize)> {
     found.filter(|(file, _)| !file.is_empty() && *file != "std")
 }
 
-/// Err: there is no `blood` on this process's PATH, and what to do.
-pub fn need_blood() -> Result<(), String> {
+/// Err: there is no `blood` on this process's PATH, and what to do; `or` is the way around it.
+pub fn need_blood(or: &str) -> Result<(), String> {
     if on_path(std::env::var_os("PATH")) {
         return Ok(());
     }
-    Err("this game is written in Blood, and there is no `blood` on the PATH here. Install it (https://github.com/anomalyco/blood; the README of Roblox Transfusion says what else a computer needs), open a new terminal and run this again, or name another build with --build".into())
+    Err(format!("this game is written in Blood, and there is no `blood` on the PATH here. Install it (https://github.com/anomalyco/blood; the README of Roblox Transfusion says what else a computer needs), open a new terminal and run this again, or {or}"))
 }
 
 fn on_path(path: Option<std::ffi::OsString>) -> bool {
@@ -158,7 +203,7 @@ mod tests {
         write(&d, "games/gym/package.blood", GAME);
         let gym = Game { home: d.clone(), name: "gym".into() };
         assert_eq!(game_in(&d.join("games/gym")), Some(gym.clone()));
-        assert_eq!(gym.build(), "blood run -- build gym");
+        assert_eq!((gym.build(), gym.test()), ("blood run -- build gym".into(), "blood run -- test gym".into()));
         // a repo that `begin` made
         write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
         write(&d, "games/lava_run2/package.blood", GAME);
@@ -202,6 +247,27 @@ mod tests {
         // a file of the game itself, or another project's missing output
         assert_eq!(unbuilt(&d.join("games/harbour/models/Hud.model.json")), None);
         assert_eq!(unbuilt(&d.join("out/shared")), None);
+        // built, and still not there: the same build again isn't all there is to say
+        write(&d, "games/harbour/.out/Blood/init.luau", "");
+        let why = unbuilt(&d.join("games/harbour/.out/Shop.model.json")).unwrap();
+        assert!(why.contains("still missing") && why.contains("project file"), "{why}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_land_without_a_build_says_why_nothing_is_there() {
+        let d = scratch("nobuild");
+        write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
+        write(&d, "games/harbour/package.blood", GAME);
+        let harbour = d.join("games/harbour");
+        for (source, word) in [("flag", "--build is empty"), ("project", "gate.land.build"), ("none", "package.json")] {
+            let why = no_build(&harbour, source).unwrap();
+            assert!(why.contains(word) && why.contains("`blood run -- build harbour`"), "{why}");
+        }
+        assert_eq!(no_build(&d, "none"), None);
+        // somebody keeps the output in git
+        write(&harbour, ".out/Blood/init.luau", "");
+        assert_eq!(no_build(&harbour, "flag"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

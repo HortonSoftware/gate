@@ -921,8 +921,9 @@ pub fn run_build(command: &str, dir: &Path) -> Result<(), String> {
     }
 }
 
+/// `command` in the computer's shell: `cmd` on Windows, else `sh`.
 #[cfg(windows)]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut c = Command::new("cmd");
     c.raw_arg(format!("/D /S /C \"{command}\""));
@@ -930,7 +931,7 @@ fn shell(command: &str) -> Command {
 }
 
 #[cfg(not(windows))]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     let mut c = Command::new("sh");
     c.arg("-c").arg(command);
     c

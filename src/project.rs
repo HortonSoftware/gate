@@ -162,24 +162,25 @@ pub fn classify(file_name: &str) -> Option<(String, &'static str)> {
 pub fn load(project_file: &Path) -> Result<Desired, String> {
     let v = read_project(project_file)?;
     DeliveryPolicy::parse(&v)?;
-    let root = project_file.parent().map(Path::to_path_buf).unwrap_or_default();
-    let root = if root.as_os_str().is_empty() { PathBuf::from(".") } else { root };
-    let mut walker = Walker {
-        ignores: vec![(root.clone(), ignore_globs(&v, project_file)?)],
-        stack: Vec::new(),
-        whats: BTreeMap::new(),
-        d: Desired {
-            name: v.get("name").and_then(Value::as_str).unwrap_or("project").to_string(),
-            root: root.clone(),
-            ..Default::default()
-        },
-    };
+    let mut walker = Walker::new(&v, project_file)?;
+    let root = walker.d.root.clone();
     let tree = v.get("tree").and_then(Value::as_object).ok_or("project file has no tree")?;
     for (name, node) in tree.iter().filter(|(k, _)| !k.starts_with('$')) {
         walker.node(vec![name.clone()], node, true, &root)?;
     }
     walker.nothing_inside_models()?;
     Ok(walker.d)
+}
+
+/// The class that the file or folder at `fs_path` (a node's `$path`) gives the instance `name`, as
+/// [`load`] has it; `class` is the node's `$className`. None when nothing gives it one: it isn't
+/// there (output that isn't built yet), the project ignores it, or gate can't read it.
+pub fn class_behind(project_file: &Path, name: &str, fs_path: &str, class: Option<&str>) -> Option<String> {
+    let mut walker = Walker::new(&read_project(project_file).ok()?, project_file).ok()?;
+    let (path, full) = (vec![name.to_string()], walker.d.root.join(fs_path));
+    // it is in `insts` before what it holds is read, so what is wrong further down doesn't matter
+    let _ = walker.fs(path.clone(), &full, class, false);
+    walker.d.insts.remove(&path).map(|i| i.class)
 }
 
 fn read_project(p: &Path) -> Result<Value, String> {
@@ -219,6 +220,18 @@ struct Walker {
 }
 
 impl Walker {
+    /// At the start of the project `v`, which `project_file` holds.
+    fn new(v: &Value, project_file: &Path) -> Result<Walker, String> {
+        let root = project_file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let root = if root.as_os_str().is_empty() { PathBuf::from(".") } else { root };
+        Ok(Walker {
+            ignores: vec![(root.clone(), ignore_globs(v, project_file)?)],
+            stack: Vec::new(),
+            whats: BTreeMap::new(),
+            d: Desired { name: v.get("name").and_then(Value::as_str).unwrap_or("project").to_string(), root, ..Default::default() },
+        })
+    }
+
     fn ignored(&self, p: &Path) -> bool {
         self.ignores.iter().any(|(base, set)| {
             let rel = p.strip_prefix(base).unwrap_or(p).to_string_lossy().replace('\\', "/");

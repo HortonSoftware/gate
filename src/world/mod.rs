@@ -8,6 +8,8 @@
 //! - `tree`: a unit read for diffing, keyed by `GateId`; every `PROP` chunk is either decoded to
 //!   values or kept as an opaque chunk compared by its bytes.
 //! - `text`: the textconv dump `git diff` shows, and changes in words.
+//! - `outline`: the place as text, one line an instance (`gate world tree`), for people, tests and
+//!   `git diff`.
 //! - `ids`: ids given out at pull (ordinal inheritance from base, duplicates resolved).
 //! - `value`: tagged JSON for the values ops carry (floats as exact decimal strings).
 //! - `diff`: what changed between two trees, and the op plan that makes a copy's unit match a
@@ -46,6 +48,7 @@ pub mod land;
 pub mod live;
 pub mod merge;
 pub mod mirror;
+pub mod outline;
 pub mod rbxm;
 pub mod refresh;
 pub mod terrain;

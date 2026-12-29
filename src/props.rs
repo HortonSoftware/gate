@@ -220,6 +220,13 @@ pub fn property(class: &str, name: &str, v: &Value) -> Result<(String, Value), S
     if !matches!(p.scriptability, Scriptability::ReadWrite) {
         return Err(format!("{class}.{} can't be set by a plugin, so gate can't deliver it", p.name));
     }
+    stated(class, name, v)
+}
+
+/// The same for a property that a project file states, also one that no plugin may set
+/// (`Workspace.AuthorityMode`): to read what it says, not to deliver it.
+pub fn stated(class: &str, name: &str, v: &Value) -> Result<(String, Value), String> {
+    let p = lookup(class, name)?;
     let quant = matches!(&p.kind, PropertyKind::Canonical { serialization: PropertySerialization::SerializesAs(s) } if *s == "Color3uint8");
     let (ty, enum_name) = match &p.data_type {
         DataType::Enum(e) => ("Enum".to_string(), Some(*e)),

@@ -931,7 +931,8 @@ fn beside_a_test_command_a_studio_run_is_named_by_its_tier() {
     let (plain, studio, no_copy) = ("plain gate test", "gate test (Studio)", "gate test without --copy");
     let from_serve = [("needs one, run @", no_copy), ("--tests, or run @", no_copy)];
     // what is asked for, how spec b goes in r-engine, and what gate says: @ is the run in Studio
-    let cases: [(&[&str], &str, &[(&str, &str)]); 7] = [
+    type Case<'a> = (&'a [&'a str], &'a str, &'a [(&'a str, &'a str)]);
+    let cases: [Case; 7] = [
         (&["--tier", "engine"], "fail", &[("(or @) before fixing", plain), ("(--then-studio, or @)", plain), ("inner loop; run @ before landing", studio)]),
         (&["--tier", "engine", "--strict", "--json"], "blocked", &[("--then-studio or run @", plain), ("not recorded; run @ before landing", studio)]),
         (&["--tier", "auto", "TS/b"], "blocked", &[("--then-studio (or run @)", plain), ("(start serve, or run @)", plain)]),

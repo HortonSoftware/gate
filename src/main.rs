@@ -1063,7 +1063,7 @@ fn finish_err(json_mode: bool, code: i32, msg: impl std::fmt::Display) -> ! {
 /// of its own. Plain `gate test` runs that command there, so gate names a run in Studio by its tier.
 static BESIDE_A_COMMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `message` as it is printed. (Never for one gate goes on with.)
+/// `message` as it goes out. Only where something is printed, so that none goes through it twice.
 fn said(message: &str) -> String {
     if BESIDE_A_COMMAND.load(std::sync::atomic::Ordering::Relaxed) {
         gate::testcommand::name_the_tier(message)

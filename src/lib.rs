@@ -444,9 +444,7 @@ mod skill_tests {
         let jest = skill.split("\n**Jest specs**").nth(1).expect("a part on Jest specs").split("\n### 8. Land\n").next().unwrap();
         let first = jest.split("```sh").next().unwrap();
         assert!(first.contains("`gate.test.command`") && first.contains("`--tier studio`"), "{first}");
-        for l in jest.lines().filter(|l| l.contains("plain `gate test`")) {
-            panic!("plain `gate test` may be the project's own command: {l}");
-        }
+        assert_eq!(jest.lines().find(|l| l.contains("plain `gate test`")), None, "that may be the project's own command");
     }
 
     #[test]

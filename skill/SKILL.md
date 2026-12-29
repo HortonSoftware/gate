@@ -33,7 +33,7 @@ This is the only Roblox skill. A place without gate (no project file with `serve
 ## Rules
 
 1. **Your copy's Studio is yours; the shared Studio is not.** Every Studio MCP call carries your copy's `studio_id`. The shared place's `studio_id` is for the few live world edits left (see "World edits") and, rarely, a play under the lock (see "Playing in the shared place"). Never run `gate test`, edit scripts, experiment or play there, except a play under the lock.
-2. **Code lives in git.** Edit files in your worktree, build, `gate push` into your copy. Never `multi_edit` or `execute_luau` a script's `Source` in any Studio: in your copy it's lost at the next restart, and in the shared place it is overwritten by the next land.
+2. **Code lives in git.** Edit files in your worktree, build, `gate push`. Never `multi_edit` or `execute_luau` a script's `Source` in any Studio: in your copy it's lost at the next restart, and in the shared place it is overwritten by the next land.
 3. **One copy per card,** removed when the card is done (`gate copy rm <card>`).
 4. **Never save or publish.** Never save the shared place (one save writes everyone's half-done work into version history). Never `save_place`, publish, or publish a package from a copy: the copy marker (`ServerStorage.GateCopy`) would go with it, and gate then refuses the real place's own Studio.
 5. **One Studio session per place; never start or open a Studio yourself.** Only `gate studio up` starts one (hidden). Never open the shared place in a second Studio window or on another computer: one Roblox account gets one session per place, and a second one gets RCC-276 "Multiple Sessions Detected" and closes the first under every other agent. If a step needs the shared place and no `list_roblox_studios` row shows it, or you have no Studio MCP tools at all, stop: post a blocker in your card's thread saying the card must run on the PC with the place open and `gate serve` running. Don't explore. (A land that can't reach the place is the exception: hand in without landing, see step 8.)
@@ -129,7 +129,7 @@ Everything you do in the copy's Studio other than `gate push` is lost when it st
 
 **Outside Studio** (a game written in Blood, or a `gate.test.command` in the project file): `gate test --json` in the project's folder runs the project's own command, `blood run -- test <game>` for Blood. Exit 0 all passed, 2 some failed, 1 it couldn't run (`error`). `gate test door --json` hands `door` on to it; in Blood that plays the tests with this text in their name. What the command prints is on stderr, and where it writes no report the counts are null: read them there. The first run of a game in Blood on a PC builds a compiler, a quarter of an hour: let it. `--tier` and `--copy` are for Jest specs, which a game in Blood doesn't have.
 
-**Jest specs**, the rest of this section, run in Studio. Where the project file names a `gate.test.command` too, `gate test` alone is that command, and a path or `-t` only goes to it: there add `--tier studio` to every `gate test` below that has no `--tier` or `--copy`.
+**Jest specs**, the rest of this section, run in Studio. Where the project file names a `gate.test.command` too, `gate test` runs that and no spec, also with a path or `-t`: there add `--tier studio` to every `gate test` below that has no `--tier` or `--copy`.
 
 ```sh
 bun run test                                             # the templates define it as: bun run build && gate test

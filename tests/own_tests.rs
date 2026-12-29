@@ -266,6 +266,31 @@ fn a_game_in_blood_is_tested_by_its_repos_own_command() {
     assert_eq!((code, v["commandFrom"].as_str()), (0, Some("project")), "{v}\n{err}");
 }
 
+/// `gate workflow` is what an agent reads before anything else: for a game in Blood it sends nobody
+/// to a copy for the tests. Any other project reads what it always read.
+#[test]
+fn the_handoff_of_a_game_in_blood_asks_for_no_copy_to_test_in() {
+    let r = Rig::new("handoff", Value::Null);
+    r.write("package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
+    r.write("games/gym/package.blood", "Package { name: \"gym\", deps: [Dep { name: \"place\" }] }\n");
+    let handoff = |project: &str, workflow: &str| {
+        r.write(project, &json!({"name": "gym", "gate": {"workflow": workflow}, "tree": {"$className": "DataModel"}}).to_string());
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gate")).args(["workflow", "--json", "--project", project]).current_dir(&r.wt).env("USERPROFILE", &r.home).env("HOME", &r.home).output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!((out.status.code(), &v["workflow"], &v["requireCopy"]), (Some(0), &json!(workflow), &json!(true)), "{v}");
+        v["handoff"].as_str().unwrap().to_string()
+    };
+    for (workflow, before) in [
+        ("solo", "Test in a private copy, integrate the tested branch and run gate land when authorized."),
+        ("team", "Test in a private copy, submit a pull request to the integration branch and stop. Only the designated integration owner runs gate land --integration-owner after review."),
+    ] {
+        assert_eq!(handoff("default.project.json", workflow), before);
+        let blood = handoff("games/gym/default.project.json", workflow);
+        let rest = before.strip_prefix("Test in a private copy").unwrap();
+        assert!(blood.starts_with("Test with gate test") && blood.contains("needs no copy") && blood.contains(rest), "{blood}");
+    }
+}
+
 #[test]
 fn a_jest_run_is_asked_for_by_name_and_is_what_a_gate_test_inside_the_command_does() {
     let gate = env!("CARGO_BIN_EXE_gate");

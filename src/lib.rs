@@ -416,6 +416,39 @@ mod skill_tests {
         }
     }
 
+    /// A game written in Blood is tested outside Studio. The skill says so where it first sends an
+    /// agent to a copy, and never sends one without a copy to `gate push`, which would then go into
+    /// the shared place.
+    #[test]
+    fn skill_asks_for_no_copy_of_a_game_in_blood_and_for_no_push_without_one() {
+        let skill = SKILL_FILES[0].1.replace("\r\n", "\n");
+        let line = |has: &str| skill.lines().find(|l| l.contains(has)).unwrap_or_else(|| panic!("SKILL.md lacks {has:?}"));
+        let rule = line("Create a copy if missing");
+        for words in ["game written in Blood", "`package.blood`", "need no copy"] {
+            assert!(rule.contains(words), "no {words:?} beside the rule: {rule}");
+        }
+        let way = line("**Tested outside Studio: a game written in Blood**");
+        let code = skill.split("\n### 5. Code\n").nth(1).expect("a step 5").split("```sh").next().unwrap();
+        for text in [way, code] {
+            for words in ["`gate push`", "into the shared place", "`gate test`, commit, then \"Land\""] {
+                assert!(text.contains(words), "no {words:?} in: {text}");
+            }
+        }
+    }
+
+    /// Beside a `gate.test.command` plain `gate test` runs that command, so where the skill means
+    /// the Jest specs in Studio it names the tier, which is the same run in every project.
+    #[test]
+    fn skill_names_the_studio_run_of_jest_specs_by_its_tier() {
+        let skill = SKILL_FILES[0].1.replace("\r\n", "\n");
+        let jest = skill.split("\n**Jest specs**").nth(1).expect("a part on Jest specs").split("\n### 8. Land\n").next().unwrap();
+        let first = jest.split("```sh").next().unwrap();
+        assert!(first.contains("`gate.test.command`") && first.contains("`--tier studio`"), "{first}");
+        for l in jest.lines().filter(|l| l.contains("plain `gate test`")) {
+            panic!("plain `gate test` may be the project's own command: {l}");
+        }
+    }
+
     #[test]
     fn skill_sends_agents_to_coord_only_where_the_place_keeps_it() {
         // W10-coord-retire: the skill is one static file for every place, so it tells agents to

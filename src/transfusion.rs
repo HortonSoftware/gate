@@ -46,6 +46,13 @@ impl Game {
     }
 }
 
+/// What `gate workflow` tells whoever works on such a game: the words for "Test in a private copy",
+/// and a sentence for the end.
+pub const HANDOFF: (&str, &str) = (
+    "Test with gate test, which plays this game outside Studio and needs no copy",
+    " A private copy is required only for a push: make one for how the game looks and for its world.",
+);
+
 /// The game in `folder`: `<home>/games/<name>` with a `package.blood` that takes the framework's
 /// words (`Dep { name: "place" }`), below a `package.blood` that starts the command
 /// (`entry: "start.main"`). None: something else.

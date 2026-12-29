@@ -95,7 +95,7 @@ pub fn roots(d: &Desired) -> Result<Vec<Vec<String>>, String> {
     out.dedup();
     if out.is_empty() {
         return Err(format!(
-            "{} has no spec modules (ModuleScripts named *.spec or *.test, outside node_modules), so there is nothing to test. Build first (the specs are compiled into the project's out folder). Tests that aren't Jest specs: name the command that runs them in the project file, \"gate\": {{\"test\": {{\"command\": \"..\"}}}}, and plain gate test runs that, outside Studio",
+            "{} has no spec modules (ModuleScripts named *.spec or *.test, outside node_modules), so there is nothing to test. Build first (the specs are compiled into the project's out folder). Tests that aren't Jest specs: name the command that runs them in the project file, \"gate\": {{\"test\": {{\"command\": \"..\"}}}}, and gate test runs that, outside Studio",
             d.name
         ));
     }

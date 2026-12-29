@@ -143,7 +143,7 @@ gate copy rm boxes-7            # when the work is done
 
 ### Fast tests without Studio (r-engine)
 
-`gate test --tier engine` runs the specs in [r-engine](https://github.com/Anime-Vanguards/r-engine), a local Roblox engine emulator, instead of a Studio: no Studio, no `gate serve`, about 300 MB a worker and a few seconds per spec file. It is for the inner loop; **for Jest specs plain `gate test` in Studio stays the check before landing.**
+`gate test --tier engine` runs the specs in [r-engine](https://github.com/Anime-Vanguards/r-engine), a local Roblox engine emulator, instead of a Studio: no Studio, no `gate serve`, about 300 MB a worker and a few seconds per spec file. It is for the inner loop; **for Jest specs `gate test --tier studio` stays the check before landing.**
 
 ```sh
 gate engine install                       # once: the pinned r-engine 0.32.0, SHA-256 checked, into ~/.gate/engine
@@ -172,6 +172,7 @@ Set `workflow` inside the project file's existing `gate` object and commit it so
 
 - **team** requires a private copy. Submit a pull request against the integration branch and hand off the tests. After review, only the designated integrator should run `gate land --integration-owner`. The flag acknowledges responsibility. Gate does not authenticate the owner or verify GitHub reviews. Use branch protection to enforce reviews.
 - **solo** requires a private copy and lets the author integrate and land tested work.
+- **A game written in Blood** is tested outside Studio, so in both modes its tests need no copy, and `handoff` says so. A push still goes only into a copy.
 - Both modes pin `landBranch` to `main` unless another branch is configured. Setting `requireCopy` to false with either mode is an error.
 - Omitting `workflow` reports `unset` and keeps existing behavior. Follow repository instructions and confirm ownership when unclear.
 

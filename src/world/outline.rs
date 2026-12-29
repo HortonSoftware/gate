@@ -12,11 +12,11 @@
 //!
 //! It is read off the files of the worktree: the units, and what the project file says itself (not
 //! what a `$path` maps: that is code and built output). No Studio, no serve, no git. Test tools read
-//! this text, so its form is fixed (`docs/agents.md`, "World", has it whole): `Name Class`, `#Tag`,
+//! this text, so its form is fixed (`docs/agents.md`, "The place as text", has it whole): `Name Class`, `#Tag`,
 //! `@x,y,z`, `:Property=value`, `Attribute=value`, two spaces for each step down, `--` for a comment.
 //!
 //! A place has thousands of parts, and a person wants to read this in a minute. So an instance gets a
-//! line only for a reason ([`QUIET`], [`LOUD`], `spots`), a property only when it matters ([`ONLY`],
+//! line only for a reason ([`QUIET`], [`LOUD`], [`reasons`]), a property only when it matters ([`ONLY`],
 //! [`NEVER`]) and isn't its class's default, and what has no line is counted where it stands.
 
 use super::accessory::mul;
@@ -26,7 +26,7 @@ use super::tree::{db, Tree};
 use super::{value, GATE_ID, GATE_UNIT};
 use crate::props;
 use rbx_dom_weak::types::{CFrame, Matrix3, Variant, VariantType, Vector3};
-use rbx_reflection::{ClassDescriptor, ClassTag, DataType, PropertyDescriptor, PropertyKind, Scriptability};
+use rbx_reflection::{ClassDescriptor, DataType, PropertyDescriptor, PropertyKind, Scriptability};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,7 @@ const QUIET: &[&str] = &[
     // holders
     "Folder",
     "Model",
+    "StarterPlayerScripts",
     // shapes
     "BasePart",
     "DataModelMesh",
@@ -110,7 +111,7 @@ const QUIET: &[&str] = &[
 ];
 
 /// Kinds of [`QUIET`] classes that do something all the same: a seat is a part that one sits on.
-const LOUD: &[&str] = &["BackpackItem", "ProceduralModel", "Seat", "VehicleSeat", "SkateboardPlatform", "SpawnLocation", "FlagStand", "AdGui", "UIDragDetector"];
+const LOUD: &[&str] = &["Workspace", "BackpackItem", "ProceduralModel", "Seat", "VehicleSeat", "SkateboardPlatform", "SpawnLocation", "FlagStand", "AdGui", "UIDragDetector"];
 
 /// Of what these classes declare, only these properties matter to what a thing does or where it is.
 /// Of what a [`QUIET`] class declares, and that isn't named here, none does. Everything else a class
@@ -144,10 +145,27 @@ const ONLY: &[(&str, &[&str])] = &[
 /// Properties that are a look, bookkeeping or long, whichever class declares them.
 const NEVER: &[&str] = &["AutoLocalize", "Coils", "CollisionGroups", "Contents", "PlaybackSpeed", "Radius", "RotationAxisVisible", "Source", "Thickness", "Volume"];
 
-/// Attributes that gate puts on instances. By their whole names: a game may call one `GateOpen`.
-const MARKS: &[&str] = &[GATE_ID, GATE_UNIT, crate::models::GATE_MODEL, crate::models::GATE_TABLE, props::STAMP_ATTR, "GateFolder", "GateHash", "GateLand"];
+/// Attributes that gate puts on instances, and the two that its geometry lint has people put on
+/// parts. By their whole names: a game may call one `GateOpen`.
+const MARKS: &[&str] = &[
+    GATE_ID,
+    GATE_UNIT,
+    crate::models::GATE_MODEL,
+    crate::models::GATE_TABLE,
+    props::STAMP_ATTR,
+    "GateFolder",
+    "GateHash",
+    "GateLand",
+    "IntentionalFloat",
+    "IntentionalOverlap",
+];
 
-/// A longer text isn't written, only named.
+/// What Roblox puts into a body (a model with a Humanoid) to scale it by, several to each limb. By
+/// their names, since a game keeps values of its own in a body.
+const SCALES: &[&str] =
+    &["AvatarPartScaleType", "BodyDepthScale", "BodyHeightScale", "BodyProportionScale", "BodyTypeScale", "BodyWidthScale", "HeadScale", "OriginalPosition", "OriginalSize"];
+
+/// A text with more characters isn't written, only named.
 const LONG_TEXT: usize = 1000;
 
 /// The place as text.
@@ -171,9 +189,11 @@ pub fn read(project_file: &Path, ids: &[String], all: bool) -> Result<Outline, S
     let declared = world.load_units()?;
     if let Some(id) = ids.iter().find(|id| !declared.iter().any(|u| u.id == **id)) {
         let known: Vec<&str> = declared.iter().map(|u| u.id.as_str()).collect();
-        return Err(match known.is_empty() {
-            true => format!("no unit {id}: {} declares none yet. Add one with gate world add <path> (e.g. Workspace.Map.Harbor)", world.units_file().display()),
-            false => format!("no unit {id} in {}. It has: {}", world.units_file().display(), known.join(", ")),
+        let units = world.units_file();
+        return Err(if known.is_empty() {
+            format!("no unit {id}: {} declares none yet. Add one with gate world add <path> (e.g. Workspace.Map.Harbor)", units.display())
+        } else {
+            format!("no unit {id} in {}. It has: {}", units.display(), known.join(", "))
         });
     }
     let mut place = Place::default();
@@ -256,16 +276,19 @@ impl<'de> Deserialize<'de> for ProjectNode {
     }
 }
 
-impl ProjectNode {
-    /// Its class as Rojo has it: what it says, else the service of that name, else a Folder.
-    fn class(&self, name: &str) -> String {
-        let service = || db().classes.get(name).is_some_and(|c| c.tags.contains(&ClassTag::Service));
-        self.class.clone().unwrap_or_else(|| if service() { name.into() } else { "Folder".into() })
-    }
+/// The class of the project's node at a name, as `crate::project` has it: what it says, else at the
+/// top the service of that name, below it a Folder.
+fn class_of(node: Option<&ProjectNode>, name: &str, top: bool) -> String {
+    let said = node.and_then(|n| n.class.clone());
+    said.unwrap_or_else(|| if top { name.into() } else { "Folder".into() })
+}
 
-    /// Whether the project file says something of it, besides where its content comes from.
+impl ProjectNode {
+    /// Whether the project file says something of it itself. A `$path` doesn't, nor does a holder that
+    /// is only there for one.
     fn says(&self) -> bool {
-        !self.mapped || !self.properties.is_empty() || !self.attributes.is_empty() || self.children.iter().any(|(_, c)| c.says())
+        let itself = || !self.mapped && (self.children.is_empty() || self.class.as_deref().is_some_and(does_something));
+        !self.properties.is_empty() || !self.attributes.is_empty() || self.children.iter().any(|(_, c)| c.says()) || itself()
     }
 }
 
@@ -298,25 +321,26 @@ impl Item {
         if MARKS.contains(&name) || name.starts_with("RBX") {
             return;
         }
-        match say(v, None) {
-            Some(t) if t.len() <= LONG_TEXT => self.attrs.push((name.into(), t)),
-            Some(t) => self.unsaid.push(format!("{name} ({} characters)", t.chars().count())),
-            None => self.unsaid.push(format!("{name} ({:?})", v.ty())),
+        match (too_long(v), say(v, None)) {
+            (Some(n), _) => self.unsaid.push(format!("{name} ({n} characters)")),
+            (None, Some(t)) => self.attrs.push((name.into(), t)),
+            (None, None) => self.unsaid.push(format!("{name} ({:?})", v.ty())),
         }
     }
 
-    /// A property that matters: written unless it is its class's default.
+    /// A property that matters: written unless it is its class's default. `size`: of a part, which is
+    /// written always, since nobody knows by heart how big a new part is.
     fn property(&mut self, name: &str, v: &Variant, size: bool) {
         let enum_name = enum_of(&self.class, name);
-        // `Size` always: nobody knows by heart how big a new part is
+        let Some(t) = (if size { say_size(v) } else { say(v, enum_name) }) else { return };
+        // without a default nobody can tell whether it says anything
         let default = db().classes.get(self.class.as_str()).and_then(|c| db().find_default_property(c, name));
-        let text = if size { say_size(v) } else { say(v, enum_name) };
-        match (text, default) {
-            (Some(t), Some(d)) if !size && say(d, enum_name).is_some_and(|d| d == t) => {}
-            (Some(t), _) if t.len() > LONG_TEXT => self.unsaid.push(format!(":{name} ({} characters)", t.chars().count())),
-            (Some(t), Some(_)) => self.props.push((name.into(), t)),
-            // without a default nobody can tell whether it says anything
-            _ => {}
+        if !size && default.is_none_or(|d| say(d, enum_name).as_ref() == Some(&t)) {
+            return;
+        }
+        match too_long(v) {
+            Some(n) => self.unsaid.push(format!(":{name} ({n} characters)")),
+            None => self.props.push((name.into(), t)),
         }
     }
 
@@ -375,7 +399,7 @@ impl Place {
         if !node.says() {
             return Ok(());
         }
-        let mut item = Item { name: name.into(), class: node.class(name), ..Item::default() };
+        let mut item = Item { name: name.into(), class: class_of(Some(node), name, parent.is_none()), ..Item::default() };
         let part = is_part(&item.class);
         for (key, v) in &node.properties {
             let wrong = |e: String| format!("{path}: {e}");
@@ -391,7 +415,7 @@ impl Place {
                     let (_, tagged) = props::property(&item.class, key, v).map_err(wrong)?;
                     item.tags = tagged["v"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
                 }
-                "CFrame" | "Position" | "Orientation" | "Rotation" if part => {
+                "CFrame" | "Position" | "Orientation" if part => {
                     let (_, tagged) = props::stated(&item.class, key, v).map_err(wrong)?;
                     match value::decode(&tagged, None, &|_| None) {
                         Some(Variant::CFrame(c)) => (item.at, item.turned) = (Some(spot(&c)), degrees(&c.orientation)),
@@ -444,8 +468,7 @@ impl Place {
             node = node.and_then(|n| n.children.iter().find(|(k, _)| k == name)).map(|(_, n)| n);
             let there = self.items.iter().position(|x| x.parent == at && !x.unit && x.name == *name);
             at = Some(there.unwrap_or_else(|| {
-                let class = node.map_or_else(|| ProjectNode::default().class(name), |n| n.class(name));
-                self.add(at, Item { name: name.clone(), class, ..Item::default() })
+                self.add(at, Item { name: name.clone(), class: class_of(node, name, at.is_none()), ..Item::default() })
             }));
         }
         at
@@ -612,15 +635,15 @@ fn reasons(tree: &Tree) -> Vec<bool> {
         } else if is_a(&n.class, "Constraint") {
             does_something(&n.class) && !body[i]
         } else if does_something(&n.class) {
-            true
+            !(body[i] && SCALES.contains(&n.name.as_str()))
         } else {
-            // people keep named spots as parts in a Folder. One of many with the same name can't be
-            // meant by it, and a part that one sees but can't bump into, touch or find with a ray
-            // is there to be looked at
-            let in_folder = n.parent.is_some_and(|p| nodes[p].class == "Folder" && same_name[&(p, n.name.as_str())] == 1);
+            // people keep named spots as parts in a Folder. One that nobody sees is never there for its
+            // looks. One that is seen is taken for scenery when it is one of many with the same name,
+            // or when nothing can bump into it or touch it
+            let folder = n.parent.filter(|p| nodes[*p].class == "Folder" && is_part(&n.class));
             let off = |k: &str| matches!(n.props.get(k), Some(Variant::Bool(false)));
-            let seen = !matches!(n.props.get("Transparency"), Some(Variant::Float32(t)) if *t >= 1.0);
-            in_folder && is_part(&n.class) && !(seen && off("CanCollide") && off("CanTouch") && off("CanQuery"))
+            let unseen = matches!(n.props.get("Transparency"), Some(Variant::Float32(t)) if *t >= 1.0);
+            folder.is_some_and(|p| unseen || (same_name[&(p, n.name.as_str())] == 1 && !(off("CanCollide") && off("CanTouch"))))
         };
     }
     out
@@ -766,6 +789,16 @@ fn say(v: &Variant, enum_name: Option<&str>) -> Option<String> {
     }
 }
 
+/// How many characters a text has, when that is too many for a line.
+fn too_long(v: &Variant) -> Option<usize> {
+    let n = match v {
+        Variant::String(s) => s.chars().count(),
+        Variant::BinaryString(b) => String::from_utf8_lossy(b.as_ref()).chars().count(),
+        _ => 0,
+    };
+    (n > LONG_TEXT).then_some(n)
+}
+
 /// A part's size: a measure in the world, so with as many decimals as a position.
 fn say_size(v: &Variant) -> Option<String> {
     let Variant::Vector3(p) = v else { return None };
@@ -795,9 +828,9 @@ mod tests {
         new("Part", name).with_property("CFrame", place).with_property("Size", v3(1.0, 2.0, 3.0))
     }
 
-    /// Seen, and nothing can bump into it, touch it or find it with a ray.
-    fn just_seen(p: InstanceBuilder) -> InstanceBuilder {
-        p.with_property("CanCollide", false).with_property("CanTouch", false).with_property("CanQuery", false)
+    /// Nothing can bump into it or touch it.
+    fn no_touch(p: InstanceBuilder) -> InstanceBuilder {
+        p.with_property("CanCollide", false).with_property("CanTouch", false)
     }
 
     fn tags(list: &[&str]) -> Tags {
@@ -845,7 +878,7 @@ mod tests {
         let turned = CFrame::new(v3(0.0, 3.0, -20.0), Matrix3::new(v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0)));
         let boat = new("Model", "Boat")
             .with_property("WorldPivotData", Some(turned))
-            .with_property("Attributes", Attributes::new().with("GateId", "abc").with("Model", "Scout").with("Full", true))
+            .with_property("Attributes", Attributes::new().with("GateId", "abc").with("IntentionalFloat", true).with("Model", "Scout").with("Full", true))
             .with_property("Tags", tags(&["Boat"]))
             .with_child(new("Seat", "Seat").with_property("CFrame", at(0.0, 9.0, -20.0)).with_property("Size", v3(2.0, 1.0, 2.0)))
             .with_child(prompt);
@@ -879,17 +912,23 @@ Workspace :AuthorityMode="Server"
         let used = new("Attachment", "Used");
         let hinge = new("HingeConstraint", "Hinge").with_property("Attachment0", used.referent());
         let body = new("Model", "Keeper")
-            .with_child(new("Humanoid", "Humanoid"))
-            .with_child(part("Arm", at(0.0, 0.0, 0.0)).with_child(new("Attachment", "Grip")).with_child(new("BallSocketConstraint", "Elbow")));
+            .with_child(new("Humanoid", "Humanoid").with_child(new("NumberValue", "HeadScale")))
+            .with_child(new("IntValue", "Wage"))
+            .with_child(
+                part("Arm", at(0.0, 0.0, 0.0))
+                    .with_child(new("Attachment", "Grip").with_child(new("Vector3Value", "OriginalPosition")))
+                    .with_child(new("BallSocketConstraint", "Elbow")),
+            );
         let dock = || {
             new("Folder", "Dock")
-                // spots: a name of its own in a Folder, also one that nobody sees
+                // spots: a name of its own in a Folder, and whatever nobody sees
                 .with_child(part("Spot", at(1.0, 0.0, 0.0)))
-                .with_child(just_seen(part("Unseen", at(2.0, 0.0, 0.0))).with_property("Transparency", 1.0f32))
-                // no spots: one of many, and one that is only there to be looked at
+                .with_child(no_touch(part("Unseen", at(2.0, 0.0, 0.0))).with_property("Transparency", 1.0f32))
+                .with_child(no_touch(part("Unseen", at(2.5, 0.0, 0.0))).with_property("Transparency", 1.0f32))
+                // scenery: one of many, and one that nothing can bump into or touch
                 .with_child(part("Plank", at(3.0, 0.0, 0.0)))
                 .with_child(part("Plank", at(4.0, 0.0, 0.0)))
-                .with_child(just_seen(part("Moss", at(5.0, 0.0, 0.0))))
+                .with_child(no_touch(part("Moss", at(5.0, 0.0, 0.0))))
                 // looks and holders have no line, whatever holds something does
                 .with_child(new("Model", "Crate").with_child(part("Lid", at(0.0, 0.0, 0.0)).with_child(new("SpecialMesh", "Mesh"))))
                 .with_child(new("Model", "Lamp").with_child(part("Bulb", at(0.0, 0.0, 0.0)).with_child(new("PointLight", "Glow"))))
@@ -897,6 +936,7 @@ Workspace :AuthorityMode="Server"
         let want = "Dock Folder
   Spot Part @1,0,0 :Size=1,2,3
   Unseen Part @2,0,0 :CanCollide=false :Size=1,2,3
+  Unseen Part @2.5,0,0 :CanCollide=false :Size=1,2,3
   Lamp Model @0,0,0
     Bulb Part @0,0,0 :Size=1,2,3
       Glow PointLight
@@ -908,20 +948,22 @@ Workspace :AuthorityMode="Server"
         assert_eq!(all.lines().count(), 13, "{all}");
         assert!(all.contains("    Lid Part @0,0,0 :Size=1,2,3\n      Mesh SpecialMesh\n") && !all.contains("more"), "{all}");
 
-        // an attachment that something is tied to is no spot, and those of a body are its bones; a
-        // class that nobody thought of has a line
+        // an attachment that something is tied to is no spot, and those of a body are its bones, as
+        // the values are that it is scaled by; a class that nobody thought of has a line
         let rest = new("Model", "Dock")
             .with_child(part("Door", at(1.0, 2.0, 3.0)).with_child(used).with_child(new("Attachment", "Handle").with_property("CFrame", at(0.5, 0.0, 0.0))).with_child(hinge))
             .with_child(body)
             .with_child(new("TideGauge", "Tide"));
-        let want = "Dock Model @0.75,1,1.5
+        let want = "Dock Model @0.5,1,1.5
   Door Part @1,2,3 :Size=1,2,3
     Handle Attachment @1.5,2,3
     Hinge HingeConstraint
     -- 1 more
   Keeper Model @0,0,0
     Humanoid Humanoid
-    -- 3 more
+      -- 1 more
+    Wage IntValue
+    -- 4 more
   Tide TideGauge
 ";
         assert_eq!(text_of(rest, false), want);
@@ -929,7 +971,7 @@ Workspace :AuthorityMode="Server"
 
     #[test]
     fn outline_quotes_names_and_texts() {
-        let long = "x".repeat(LONG_TEXT);
+        let long = "x".repeat(LONG_TEXT + 1);
         let dock = new("Folder", "Dock")
             .with_property("Tags", tags(&["Kill Brick", "a-b_2"]))
             .with_property("Attributes", Attributes::new().with("Say", "a \"b\"\\\r\nc\nd").with("Away", at(1.0, 2.0, 3.0)).with("Notes", long.clone()))
@@ -939,9 +981,9 @@ Workspace :AuthorityMode="Server"
             .with_child(new("StringValue", "Größe"))
             .with_child(new("StringValue", "say \"hi\""));
         let want = r##"Dock Folder #"Kill Brick" #a-b_2 Say="a \qb\q\\\lc\ld"
-  -- not in this text: Away (CFrame), Notes (1002 characters)
+  -- not in this text: Away (CFrame), Notes (1001 characters)
   "Left Arm" StringValue
-    -- not in this text: :Value (1002 characters)
+    -- not in this text: :Value (1001 characters)
   "--" StringValue :Value="#1 = 2"
   "" StringValue
   "Größe" StringValue
@@ -1032,6 +1074,12 @@ Workspace :AuthorityMode="Server"
             "Lighting": {"$className": "Lighting", "$properties": {"Ambient": "no colour at all"}}}"#;
         let want = "Workspace\n  Base Part #Floor @0,-0.5,0 :CanCollide=false :Size=512,1,512 Depth=2\n  Code Folder\n    Gear Tool :RequiresHandle=false :ToolTip=\"Dig\"\n";
         assert_eq!(outline(project, vec![], false).text, want);
+        // what is only there for a `$path` is code and not in the place's text; below the services a
+        // name is no class
+        let code = r#"{"StarterPlayer": {"StarterPlayerScripts": {"$className": "StarterPlayerScripts", "TS": {"$path": "out/client"}}},
+            "ReplicatedStorage": {"include": {"$path": "include", "node_modules": {"$className": "Folder", "lib": {"$path": "lib"}}}, "Chat": {"TS": {"$path": "out/shared"}}}}"#;
+        assert_eq!(outline(code, vec![], false).text, "");
+        assert_eq!(outline(code, vec![("ReplicatedStorage.Chat.Bell", new("Sound", "Bell"))], false).text, "ReplicatedStorage\n  Chat Folder\n    Bell Sound\n");
         // a value that matters and can't be read stops it, with the place where to look
         let wrong: ProjectNode = serde_json::from_str(r#"{"Workspace": {"$properties": {"Gravity": "low"}}}"#).unwrap();
         let e = Place::default().project(&wrong).unwrap_err();

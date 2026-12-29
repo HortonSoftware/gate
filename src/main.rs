@@ -560,7 +560,7 @@ Exit codes:
      missing or can't be read, or --out can't be written
 
 `--json` prints exactly one JSON object on stdout (errors too: {\"error\", \"exitCode\"}).
-The form of the text, and the JSON: docs/agents.md, \"World\".";
+The form of the text, and the JSON: docs/agents.md, \"The place as text\".";
 
 #[derive(clap::Args)]
 struct WorldCommon {

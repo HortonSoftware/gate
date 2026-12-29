@@ -609,3 +609,92 @@ fn world_stamp_writes_a_stamped_record_from_head_and_stale_shows_it() {
     assert_eq!((code, v["stamped"].as_u64()), (0, Some(2)), "{v}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A unit file as Studio would leave it: `root` and what is in it.
+fn unit_bytes(root: rbx_dom_weak::InstanceBuilder) -> Vec<u8> {
+    let mut dom = rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel"));
+    let top = dom.root_ref();
+    let r = dom.insert(top, root);
+    let mut b = vec![];
+    rbx_binary::to_writer(&mut b, &dom, &[r]).unwrap();
+    b
+}
+
+#[test]
+fn world_tree_writes_the_place_from_the_files() {
+    use rbx_dom_weak::types::{Attributes, CFrame, Matrix3, Vector3};
+    use rbx_dom_weak::InstanceBuilder;
+    let home = temp_home("tree");
+    let dir = home.join("game");
+    std::fs::create_dir_all(dir.join("world/units")).unwrap();
+    std::fs::create_dir_all(dir.join("world/terrain")).unwrap();
+    // `out` isn't built, and no git, serve or copy is anywhere near: files are enough
+    let tree = r#"{"$className": "DataModel", "Workspace": {"$properties": {"Gravity": 60}}, "ReplicatedStorage": {"Code": {"$path": "out"}}}"#;
+    let project = format!(r#"{{"name": "t", "gate": {{"world": "world"}}, "tree": {tree}}}"#);
+    std::fs::write(dir.join("default.project.json"), &project).unwrap();
+    std::fs::write(dir.join("world/terrain/terrain.json"), r#"{"ranges": ["0_0_0..1_0_0"]}"#).unwrap();
+    std::fs::write(dir.join("world/units.json"), r#"[{"id": "buoy", "path": "Workspace.Buoy", "class": "Part"}, {"id": "dock", "path": "Workspace.Map.Dock", "class": "Model"}]"#).unwrap();
+    let place = |x: f32| CFrame::new(Vector3::new(x, 2.5, 0.0), Matrix3::identity());
+    let part = |name: &str, x: f32| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", place(x)).with_property("Size", Vector3::new(1.0, 2.0, 3.0));
+    std::fs::write(dir.join("world/units/buoy.rbxm"), unit_bytes(part("Buoy", 40.0))).unwrap();
+    let bell = InstanceBuilder::new("ProximityPrompt").with_name("Bell").with_property("ActionText", "Ring \"twice\"");
+    let dock = InstanceBuilder::new("Model")
+        .with_name("Dock")
+        .with_property("Attributes", Attributes::new().with("GateUnit", "dock").with("GateId", "d1").with("Reach", 90.0))
+        .with_child(part("Post", 1.0).with_child(bell))
+        .with_child(part("Plank", 1.0));
+    std::fs::write(dir.join("world/units/dock.rbxm"), unit_bytes(dock)).unwrap();
+
+    let want = r#"-- what stands in the place, written by gate world tree
+-- 2 boxes of terrain
+Workspace :Gravity=60
+  Buoy Part @40,2.5,0 :Size=1,2,3
+  Map Folder
+    Dock Model @1,2.5,0 Reach=90
+      Post Part @1,2.5,0 :Size=1,2,3
+        Bell ProximityPrompt :ActionText="Ring \qtwice\q"
+      -- 1 more
+"#;
+    let (code, v, err) = run(&home, &dir, &["world", "tree", "--json"], &[]);
+    assert_eq!((code, &v), (0, &json!({"units": ["buoy", "dock"], "lines": 6, "leftOut": 1, "text": want, "out": null, "exitCode": 0})), "{err}");
+    let words = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gate")).args(["world", "tree"]).args(args).current_dir(&dir).env("USERPROFILE", &home).env("HOME", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(words(&[]), want);
+
+    // to a file, which is written only when the text is another one
+    let file = dir.join("place.txt");
+    assert_eq!(words(&["--out", "place.txt"]), "place.txt written: 6 instances, 1 more only counted\n");
+    assert_eq!(std::fs::read(&file).unwrap(), want.as_bytes());
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+    assert_eq!(words(&["--out", "place.txt"]), "place.txt is up to date: 6 instances, 1 more only counted\n");
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
+    let (_, v, _) = run(&home, &dir, &["world", "tree", "--all", "--out", "place.txt", "--json"], &[]);
+    assert_eq!((&v["out"], &v["lines"], &v["leftOut"]), (&json!("place.txt"), &json!(7), &json!(0)), "{v}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), v["text"].as_str().unwrap());
+
+    // named units: only they and the names above them
+    let one = "-- what stands in the place, written by gate world tree buoy\nWorkspace\n  Buoy Part @40,2.5,0 :Size=1,2,3\n";
+    assert_eq!(words(&["buoy"]), one);
+
+    // every error says what to do next
+    let error = |args: &[&str]| {
+        let (code, v, _) = run(&home, &dir, &[&["world", "tree", "--json"], args].concat(), &[]);
+        assert_eq!((code, &v["exitCode"]), (1, &json!(1)), "{v}");
+        v["error"].as_str().unwrap().to_string()
+    };
+    let e = error(&["harbour"]);
+    assert!(e.contains("no unit harbour") && e.contains("buoy, dock"), "{e}");
+    std::fs::write(dir.join("world/units/buoy.rbxm"), "not a model").unwrap();
+    let e = error(&[]);
+    assert!(e.contains("buoy.rbxm can't be read") && e.contains("gate world pull buoy"), "{e}");
+    std::fs::remove_file(dir.join("world/units/buoy.rbxm")).unwrap();
+    let e = error(&[]);
+    assert!(e.contains("buoy.rbxm is missing") && e.contains("gate world pull buoy"), "{e}");
+    std::fs::write(dir.join("default.project.json"), format!(r#"{{"name": "t", "tree": {tree}}}"#)).unwrap();
+    let e = error(&[]);
+    assert!(e.contains(r#"Add "gate": {"world": "world"}"#), "{e}");
+}

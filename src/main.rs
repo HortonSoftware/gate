@@ -3872,20 +3872,23 @@ fn studio_edits_text(r: &Value) -> String {
     out
 }
 
+/// The `source` of an edit or a clash, when it names a line (`games/gym/mech.blood:41`).
+fn source_line(x: &Value) -> Option<&str> {
+    x["source"].as_str().filter(|s| s.rsplit_once(':').is_some_and(|(_, n)| n.parse::<u64>().is_ok()))
+}
+
 /// Where a script of `studioEdits` differs: `games/gym/mech.blood:41` where gate knows the line
 /// that was written, else `lines 12, 40 of out/server/Main.server.luau`.
 fn edited_at(x: &Value) -> String {
-    let has_line = |s: &&str| s.rsplit_once(':').is_some_and(|(_, n)| n.parse::<u64>().is_ok());
     let mut places: Vec<String> = vec![];
     let mut lines: Vec<String> = vec![];
     let mut from = None;
     for e in x["edits"].as_array().into_iter().flatten() {
-        let source = e["source"].as_str();
-        match source.filter(has_line) {
+        match source_line(e) {
             Some(s) if places.iter().any(|p| p == s) => {}
             Some(s) => places.push(s.into()),
             None => {
-                from = source;
+                from = e["source"].as_str();
                 lines.push(e["line"].to_string());
             }
         }
@@ -3909,7 +3912,8 @@ fn edited_at(x: &Value) -> String {
 fn conflicts_text(x: &Value) -> String {
     let mut out = String::new();
     for c in x["conflicts"].as_array().into_iter().flatten() {
-        out += &format!("    clash at Studio line {}:\n", c["line"]);
+        let source = source_line(c).map(|s| format!(" ({s})")).unwrap_or_default();
+        out += &format!("    clash at Studio line {}{source}:\n", c["line"]);
         for (label, key) in [("base  ", "base"), ("studio", "studio"), ("git   ", "git")] {
             let text = c[key].as_str().unwrap_or("");
             if text.is_empty() {
@@ -5565,6 +5569,10 @@ mod tests {
         assert_eq!(studio_edits_text(&old), "");
         always_studio_edits(&mut old);
         assert_eq!(old["studioEdits"], json!([]));
+        // a clash says the source's line too, and nothing more than before without one
+        let clash = |source: Value| conflicts_text(&json!({"conflicts": [{"line": 3, "source": source, "base": "a\n", "studio": "b\n", "git": "c\n"}]}));
+        assert!(clash(json!("games/gym/mech.blood:41")).starts_with("    clash at Studio line 3 (games/gym/mech.blood:41):\n"));
+        assert!(clash(json!("src/Shop.ts")).starts_with("    clash at Studio line 3:\n"));
     }
 
     /// Who can be heard is said above the copies, from what an older serve sends too.

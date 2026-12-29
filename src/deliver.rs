@@ -209,6 +209,9 @@ pub struct Conflict {
     /// 1-based line in Studio's text where the clash starts (for a side Studio deleted, the line
     /// that now follows the deletion).
     pub line: usize,
+    /// Where the project's side was written, as on a [`TextEdit`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub base: String,
     pub studio: String,
     /// The project's text (what git holds, built).
@@ -1121,7 +1124,7 @@ impl Hunk {
         let mut trimmed = false;
         let mut side = |lines: &[String]| cut_side(lines, &mut trimmed);
         let (base, studio, git) = (side(&self.base), side(&self.studio), side(&self.project));
-        Conflict { line, base, studio, git, trimmed }
+        Conflict { line, source: None, base, studio, git, trimmed }
     }
 }
 
@@ -1224,18 +1227,46 @@ fn text_edits(project: &str, studio: &str) -> (Vec<TextEdit>, usize) {
     (runs.into_iter().take(MAX_CONFLICTS).map(edit).collect(), more)
 }
 
+/// Where a script comes from: the project's file and, when a build made that file, what it was
+/// made from.
+struct Origin<'a> {
+    file: Option<&'a Path>,
+    blood: Option<crate::transfusion::Map>,
+    ts: Option<String>,
+}
+
+impl<'a> Origin<'a> {
+    fn of(desired: &'a Desired, path: &[String]) -> Self {
+        // a script inside a `.model.json` has no file of its own: the one of the root above it
+        let file = (1..=path.len()).rev().find_map(|n| desired.insts.get(&path[..n])?.file.as_deref());
+        let blood = file.and_then(crate::transfusion::Map::of);
+        Origin { file, blood, ts: file.and_then(|f| crate::testrun::ts_source(&desired.root, f)) }
+    }
+
+    /// Where line `line` of the project's text was written.
+    fn source(&self, line: usize) -> Option<String> {
+        self.blood.as_ref().and_then(|m| m.at(line)).or_else(|| self.ts.clone())
+    }
+}
+
 /// The report's entry for the script at `path`: the project's text is `source`, Studio's `studio`.
 fn studio_edit(desired: &Desired, path: &[String], source: &str, studio: &str) -> StudioEdit {
-    // a script inside a `.model.json` has no file of its own: the one of the root above it
-    let file = (1..=path.len()).rev().find_map(|n| desired.insts.get(&path[..n])?.file.as_deref());
+    let origin = Origin::of(desired, path);
     let (mut edits, more_edits) = text_edits(source, studio);
-    if let Some(f) = file {
-        let ts = crate::testrun::ts_source(&desired.root, f);
-        for e in &mut edits {
-            e.source = crate::transfusion::written_at(f, e.line).or_else(|| ts.clone());
-        }
+    for e in &mut edits {
+        e.source = origin.source(e.line);
     }
-    StudioEdit { path: path.join("."), file: file.map(|f| rel_to(&desired.root, f)), edits, more_edits }
+    StudioEdit { path: path.join("."), file: origin.file.map(|f| rel_to(&desired.root, f)), edits, more_edits }
+}
+
+/// Says on each clash of `c` where the project's side of it was written. A clash has Studio's
+/// line; the project's, which a map asks for, is the line of the same clash with the two sides
+/// swapped (`swapped`, run only when there is a map).
+fn name_sources(c: &mut MergeClash, origin: &Origin, swapped: impl FnOnce() -> Option<MergeClash>) {
+    let other = origin.blood.as_ref().and_then(|_| swapped()).filter(|o| o.conflicts.len() == c.conflicts.len());
+    for (i, k) in c.conflicts.iter_mut().enumerate() {
+        k.source = origin.source(other.as_ref().map_or(0, |o| o.conflicts[i].line));
+    }
 }
 
 /// `f` relative to the project folder `root`, with `/`.
@@ -1870,12 +1901,15 @@ pub fn plan_with(desired: &Desired, live: &Place, objects: &Objects, opts: PushO
                                 out.merged.push(dotted);
                                 puts.push(put(m, expect));
                             }
-                            Err(c) => out.refused.push(Refusal {
-                                path: dotted,
-                                reason: format!("edited in Studio and in the project: {}", c.why),
-                                conflicts: c.conflicts,
-                                more_conflicts: c.more
-                            }),
+                            Err(mut c) => {
+                                name_sources(&mut c, &Origin::of(desired, path), || merge3_clashes(&objects.dir.join("tmp"), &base, source, &l.source).err());
+                                out.refused.push(Refusal {
+                                    path: dotted,
+                                    reason: format!("edited in Studio and in the project: {}", c.why),
+                                    conflicts: c.conflicts,
+                                    more_conflicts: c.more
+                                })
+                            }
                         },
                         None => out.refused.push(Refusal {
                             path: dotted,
@@ -3337,6 +3371,7 @@ mod tests {
             p.refused[0].conflicts,
             vec![Conflict {
                 line: 1,
+                source: None,
                 base: "local a = 1\n".into(),
                 studio: "local a = 10\n".into(),
                 git: "local a = 5\n".into(),
@@ -3475,6 +3510,23 @@ mod tests {
         assert_eq!(one("games/gym/default.project.json", &mech), (".out/Blood/game/mech.luau".into(), 3, None));
         write("games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n1 40\n2 41\n");
         assert_eq!(one("games/gym/default.project.json", &mech), (".out/Blood/game/mech.luau".into(), 3, Some("games/gym/mech.blood:41".into())));
+
+        // the project's side of a clash likewise, whose line there isn't Studio's
+        let clashes = |project: &str, at: &str, base: &str, studio: &str| {
+            let o = objects();
+            let l = live(&[(1, at, "ModuleScript", studio, Some(o.put(base).unwrap()))]);
+            let p = plan(&crate::project::load(&d.join(project)).unwrap(), &l, &o, PushOpts::default());
+            p.refused[0].conflicts.iter().map(|k| (k.line, k.git.clone(), k.source.clone())).collect::<Vec<_>>()
+        };
+        write("games/gym/.out/Blood/game/mech.luau", "-- built\n-- again\nlocal z = 0\nlocal a = 1\nlocal b = 20\nlocal c = 3\nlocal d = 4\nlocal e = 50\nreturn a\n");
+        write("games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n3 39\n5 41\n8 44\n");
+        let base = "local z = 0\nlocal a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4\nlocal e = 5\nreturn a\n";
+        let studio = "local z = 0\nlocal a = 1\nlocal b = 22\nlocal c = 3\n-- by hand\nlocal d = 4\nlocal e = 55\nreturn a\n";
+        assert_eq!(
+            clashes("games/gym/default.project.json", &mech, base, studio),
+            [(3, "local b = 20\n".into(), Some("games/gym/mech.blood:41".into())), (7, "local e = 50\n".into(), Some("games/gym/mech.blood:44".into()))]
+        );
+        assert_eq!(clashes("ts/default.project.json", &format!("{code}.Shop"), "return 1\n", "return 2\n"), [(1, "return nil\n".into(), Some("src/Shop.ts".into()))]);
         let _ = fs::remove_dir_all(&d);
     }
 

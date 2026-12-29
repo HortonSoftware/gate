@@ -54,21 +54,33 @@ pub fn unbuilt(missing: &Path) -> Option<String> {
     Some(format!("the game's build writes it: run `{}` in {}", game.build(), game.home.display()))
 }
 
-/// Where line `line` (1-based) of the file `luau` was written, when a game's build made that file:
-/// `games/gym/mech.blood:41`, seen from the top of the repo. None: another file, no map beside it,
-/// or a line that no file of the repo holds.
-pub fn written_at(luau: &Path, line: usize) -> Option<String> {
-    let out = luau.ancestors().find(|p| p.file_name().is_some_and(|n| n == OUT))?;
-    let game = game_in(out.parent()?)?;
-    let mut map = out.join(MAPS).join(luau.strip_prefix(out).ok()?).into_os_string();
-    map.push(".map");
-    let map = std::fs::read_to_string(map).ok()?;
-    let (file, at) = blood_line(&map, line)?;
-    Some(match file.strip_prefix("game/") {
-        Some(own) => format!("games/{}/{own}:{at}", game.name),
-        // the framework's (`place/`) or a tool's (`lib/<tool>/`)
-        None => format!("{file}:{at}"),
-    })
+/// What a game's build left beside a file of Luau it made: the lines of Blood it was written in.
+#[derive(Debug)]
+pub struct Map {
+    game: String,
+    rows: String,
+}
+
+impl Map {
+    /// The map of the file `luau`. None: another project's file, or the build left no map.
+    pub fn of(luau: &Path) -> Option<Map> {
+        let out = luau.ancestors().find(|p| p.file_name().is_some_and(|n| n == OUT))?;
+        let game = game_in(out.parent()?)?.name;
+        let mut map = out.join(MAPS).join(luau.strip_prefix(out).ok()?).into_os_string();
+        map.push(".map");
+        Some(Map { game, rows: std::fs::read_to_string(map).ok()? })
+    }
+
+    /// Where line `line` (1-based) of the Luau was written: `games/gym/mech.blood:41`, seen from
+    /// the top of the repo. None: no file of the repo holds it.
+    pub fn at(&self, line: usize) -> Option<String> {
+        let (file, at) = blood_line(&self.rows, line)?;
+        Some(match file.strip_prefix("game/") {
+            Some(own) => format!("games/{}/{own}:{at}", self.game),
+            // the framework's (`place/`) or a tool's (`lib/<tool>/`)
+            None => format!("{file}:{at}"),
+        })
+    }
 }
 
 /// The file and line a map gives for a line of Luau. A map has a row `LUAU BLOOD` (two line
@@ -216,10 +228,11 @@ mod tests {
         write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
         write(&d, "games/gym/package.blood", GAME);
         let mech = d.join("games/gym/.out/Blood/game/mech.luau");
-        // no map (a build before there were any): no line, and no error
-        assert_eq!(written_at(&mech, 12), None);
+        // no map (a build before there were any) is no error
+        assert!(Map::of(&mech).is_none());
         write(&d, "games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n12 41\n# game/parts/seat.blood\n20 3\n# place/tree.blood\n30 5\n# lib/words/lines.blood\n40 9\n");
-        let at = |line: usize| written_at(&mech, line);
+        let map = Map::of(&mech).unwrap();
+        let at = |line: usize| map.at(line);
         assert_eq!(at(3), None);
         // the game's own folder, seen from the top of the repo; the framework's and a tool's as they are
         assert_eq!(at(13).as_deref(), Some("games/gym/mech.blood:41"));
@@ -228,8 +241,8 @@ mod tests {
         assert_eq!(at(41).as_deref(), Some("lib/words/lines.blood:9"));
         // another project's file, with a map or without
         write(&d, "src/.out/maps/Blood/main.luau.map", "# game/main.blood\n1 1\n");
-        assert_eq!(written_at(&d.join("src/.out/Blood/main.luau"), 1), None);
-        assert_eq!(written_at(&d.join("out/server/Main.server.luau"), 1), None);
+        assert!(Map::of(&d.join("src/.out/Blood/main.luau")).is_none());
+        assert!(Map::of(&d.join("out/server/Main.server.luau")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

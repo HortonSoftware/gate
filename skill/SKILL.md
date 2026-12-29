@@ -50,8 +50,10 @@ This is the only Roblox skill. A place without gate (no project file with `serve
 git worktree add ../<repo>-<card> -b <card> main
 cd ../<repo>-<card>
 rokit install                     # the project's tools (blink, rojo, ...) when it has a rokit.toml
-bun install && bun run build      # or the project's own build; a Luau project has none; a game in Blood: blood run -- build <game>
+bun install && bun run build      # or the project's own build; a Luau project has none; a game in Blood: blood run -- build <game>, only for a copy
 ```
+
+**Tested outside Studio: a game written in Blood** (a `package.blood` beside the project file, in `games/<game>`) **and any project whose file names a `gate.test.command`.** `gate test` needs no serve, no Studio and no copy there (see "Test"). For a game in Blood go from here straight to "Code": its tests play the game, and they build it themselves. Make a copy of it (steps 2 to 4) only for how it looks, sounds and feels, and for its world. Nothing has to be played in Studio before its land.
 
 Build before the copy's Studio starts: serve pushes the worktree's built project into the copy as soon as its plugin connects. Build tools come from rokit (`rokit install`), not from whatever happens to be on PATH: a build that says `'blink' is not recognized` (or `command not found`) is a missing tool, so run `rokit install` and build again.
 
@@ -125,6 +127,10 @@ Everything you do in the copy's Studio other than `gate push` is lost when it st
 
 ### 7. Test
 
+**Outside Studio** (a game written in Blood, or a `gate.test.command` in the project file): `gate test --json` in the project's folder runs the project's own command, `blood run -- test <game>` for Blood. Exit 0 all passed, 2 some failed, 1 it couldn't run (`error`). `gate test door --json` hands `door` on to it; in Blood that plays the tests with this text in their name. What the command prints is on stderr, and where it writes no report the counts are null: read them there. The first run of a game in Blood on a PC builds a compiler, a quarter of an hour: let it. `--tier` and `--copy` are for Jest specs, which a game in Blood doesn't have.
+
+**Jest specs**, the rest of this section, run in Studio:
+
 ```sh
 bun run test                                             # the templates define it as: bun run build && gate test
 bun run build && gate test --json                        # every spec, one JSON object
@@ -157,7 +163,7 @@ For solo integration or explicitly authorized local merges:
    ```sh
    git merge main
    ```
-   If a unit file conflicts (`CONFLICT ... world/units/<unit>.rbxm`), run `gate world merge <unit> --json` (see "Unit file conflicts"), then `git commit` to finish the merge. Then build, `gate push` (into the copy), `gate world push`, plain `gate test` (the one full run, on the commit that lands), and playtest whatever the merge touched.
+   If a unit file conflicts (`CONFLICT ... world/units/<unit>.rbxm`), run `gate world merge <unit> --json` (see "Unit file conflicts"), then `git commit` to finish the merge. Then build, `gate push` (into the copy), `gate world push`, plain `gate test` (the one full run, on the commit that lands), and playtest whatever the merge touched. A game in Blood without a copy needs only `gate test` here.
 2. Fast-forward `main` to your branch where `main` is checked out (the main worktree):
    ```sh
    git -C <main worktree> merge --ff-only <card>

@@ -478,7 +478,7 @@ A project with a test command of its own ("A test command of the project's own")
  "error": null, "warnings": [], "ms": 4100, "exitCode": 2}
 ```
 
-- `command`: the line that ran, with the names at its end. `commandFrom`: `project` (`gate.test.command` in the project file) or `package.blood` (a game written in Blood). `commandExit`: the command's own exit code; null when gate stopped it (`--timeout`) or it never started.
+- `command`: the line that ran, with the names at its end. `commandFrom`: `project` (`gate.test.command` in the project file) or `package.blood` (a game written in Blood). `commandExit`: the command's own exit code; null when it never started, or when gate (`--timeout`) or a signal ended it.
 - `numPassed`, `numFailed`, `numSkipped`, `numTotal`, `tests` and `failures` come from the command's report. Without one all six are null, and the exit code speaks. `warnings` says when a report couldn't be read.
 - `tested` as above; the copies' record says `in: "command"`.
 - What stops gate before the command starts (no `blood` on the PATH, a flag that doesn't fit) is `{"error", "exitCode"}` alone.
@@ -972,6 +972,32 @@ gate knows a game made with [Roblox Transfusion](https://github.com/HortonSoftwa
   - **Older parts:** an older `gate serve` refuses (exit 1, restart serve with this gate), an older Gate plugin in the copy's Studio too (`gate plugin install`, then start the copy again). A `gate copy refresh` run by a gate older than `--tests` turns loadstring off again in the file.
 - **The Gate plugin must be current** in copy Studios (`gate plugin install`): an older plugin can't run tests, and the run says so.
 
+### A test command of the project's own
+
+A project whose tests don't need Studio names the command that runs them, in the project file `gate test` reads (`--project`, else `test.project.json`, else `default.project.json`):
+
+```json
+"gate": {"test": {"command": "lune run tests"}}
+```
+
+`gate test` then runs that command, on this computer and outside Studio: no `gate serve`, no copy, no sign-in. A game written in Blood needs no such line (see "Games written in Blood"), but one that is there decides.
+
+- **Where:** in the project file's folder, through the shell (`cmd` on Windows, else `sh`), without input. gate builds nothing for it: a command that needs a build does it itself (`"bun run build && bun test"`). Its output is shown as it comes, and gate adds one line at the end; with `--json` all its output goes to stderr.
+- **Names:** what stands behind `gate test`, and the text of `-t`, go to the end of the command, each as one quoted argument: `gate test door -t "at night"` runs `lune run tests "door" "at night"`. What they pick is the command's own business. On Windows a name with a `"` in it is refused (exit 1), since `cmd` can't hand it on safely: give a part of the name without it.
+- **Exit codes:** **0** the command ended with 0. **2** it ended with anything else, or its report names a failed test. **1** it couldn't run: no such program, past `--timeout`, an end other than 0 with a report that names no failed test, or a report without any test (a name that matches none). `cmd` ends with 1 for a missing program as for a failed test, so on Windows gate looks for the program at the start of the command itself; one further on (`build && lune`) is a 2 there, and the output says which it was.
+- **No limit:** a first run may have a compiler to build. `--timeout <s>` sets one: past it gate stops the command with everything it started. (On Windows, with a limit, what a command leaves running behind it always ends with it.)
+- **Jest specs beside it:** `--tier studio|engine|auto` and `--copy` ask for a Jest run by name and work as without a command. `--wait`, `--sound`, `--force` and r-engine's flags without one of those are exit 1.
+- **A `gate test` inside the command** (`"bun run build && gate test"`) runs the Jest specs: gate sets `GATE_TEST_COMMAND=1` for the command, and a `gate test` that finds it leaves the project's command aside. To the outer run it is a command like any other, so its exit 1 (it couldn't run) is a 2 outside.
+- **A report**, if the command writes one, tells `--json` each test by name. `GATE_TEST_REPORT` holds the path of a file that isn't there yet, in a folder of its own that goes away after the run:
+
+  ```json
+  {"tests": [{"name": "the door opens", "file": "tests/door.luau", "status": "passed", "durationMs": 12},
+             {"name": "the lamp burns", "status": "failed", "message": "it is dark"}]}
+  ```
+
+  `status` is `passed`, `failed` or `pending` (skipped). `file`, `durationMs` and `message` (why it failed) may be missing. Without a report the counts are null. One that can't be read is a warning, and the exit code decides.
+- **`tested`** is recorded as for a run in Studio, with `in: "command"`: these are the project's tests, and no land asks for others.
+
 ### Fast tests without Studio: `gate test --tier engine`
 
 `gate test <paths> --tier engine --json` runs the selected spec files in **r-engine**, a separate local Roblox engine emulator, one fresh DataModel per spec file on parallel workers: about 300 MB and one core per worker and a few seconds per file, against about 5 GB and half a minute for a Studio test place. It needs **no Studio and no `gate serve`** (it never calls serve's port unless `--then-studio`), so it works with serve down.
@@ -994,7 +1020,7 @@ gate knows a game made with [Roblox Transfusion](https://github.com/HortonSoftwa
   - Routed and **not** an unconfirmed failure with no Studio verdict (exit 0 when the rest pass, `complete: false`): `blocked`, `unemulated`, `virtualTime`, `noTests`, `suiteMismatch`, `studioOnly`, `tagged`.
   - The whole file is routed, never single tests.
 - **Running the routed files in Studio:** `--then-studio` runs them in one normal Studio `gate test` afterwards (through serve's queue and budget; `--wait`, `--timeout`, `--sound`, `--force` and `--copy` apply to it), and merges the results with `tier: "studio"`. When two roots share a Jest path (roblox-ts names both `ReplicatedStorage/TS` and `ServerScriptService/TS` "TS") and one run would mix them, it runs one Studio test per root instead, one after another, and each file's `studio` comes from its own root's run; `studio` is then `{runs: [<each run's value plus its roots>]}`, and `tested` is recorded once from all of them together (passed only when every run passed). A file whose Studio load error says `instance of blink is already running` (Blink refuses a second instance of a remote scope in one DataModel: an artifact of running many spec files together, not of the spec) is run again **alone**, at most 10 per follow-up (across all its per-root runs), and its own run's results replace the clash (`studio.rerunAlone`); a rerun that can't start leaves the file `notRun`. One that started and failed also leaves only that file `notRun` (an r-engine failure of it counts unconfirmed; the other files' Studio verdicts stand), stops further solo reruns in that follow-up, and is exit 1 when nothing else failed. Files that load Blink aren't known before Studio runs them, so they aren't put alone up front. Serve down or refusing the run is an error then (exit 1, with the engine results kept). `--tier auto` does the same but serve down or refusing to start the run (RAM, busy, another project) isn't an error: the routed files are `notRun` and `studio` (`{ran: false, reason}`) says why; a run that started and then failed is exit 1 there too. `--tier auto` with no usable r-engine (missing, too old, `--version` hanging) runs plain `gate test` in Studio instead: its JSON with `tier: "studio"` and a `noEngine:` warning. Without either, routed files are only listed: decide whether they matter now. Every file routed and none run is exit 1 ("no test was counted ... --then-studio"); some routed and the rest passing is exit 0 with `complete: false` (the text output ends with a line saying so), or exit 1 with `--strict`; a file r-engine failed, crashed or hung on (`engineFail`, `engineError`, `noResult`) and Studio didn't run is exit 2, `unconfirmed`.
-- **`gate.test` in the project file** `gate test` loads (each place's `test.project.json` lists its own; r-engine and other gate commands ignore the key):
+- **`gate.test` in the project file** `gate test` loads (each place's `test.project.json` lists its own; r-engine and other gate commands ignore the key; `command` in it is the project's own test command, see above):
 
   ```json
   "gate": {"test": {"studioOnly": ["common/move/climb-start.spec", "common/move/bodies.spec", "common/move/npc-stamina.spec", "common/ragdoll/shed.spec"],

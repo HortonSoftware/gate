@@ -310,24 +310,32 @@ fn a_command_that_isnt_there_couldnt_run() {
 /// `--timeout` nothing here has a limit.)
 #[test]
 fn timeout_stops_the_command_and_what_it_started() {
-    // each child holds a file open, or says its pid, so that a living one is seen
+    // each of the two runs for five minutes, and holds a file open or says its pid
     let r = Rig::new("timeout", line("start /b ping -n 300 127.0.0.1 >behind.txt & ping -n 300 127.0.0.1 >front.txt", "sleep 300 & echo $! > behind.txt; sleep 300 & echo $! > front.txt; wait"));
-    let started = Instant::now();
-    let (code, v, err) = r.json("", &["--timeout", "3"], &[]);
-    assert!(started.elapsed() < Duration::from_secs(60), "{v}");
-    assert_eq!((code, &v["commandExit"], &v["tested"]), (1, &Value::Null, &Value::Null), "{v}\n{err}");
-    assert!(error(&v).contains("--timeout 3"), "{v}");
-    for f in ["behind.txt", "front.txt"] {
-        let f = r.wt.join(f);
-        assert!(f.is_file(), "the command had started: {err}");
+    let files = ["behind.txt", "front.txt"].map(|f| r.wt.join(f));
+    // a busy PC may not have started them in three seconds: then the command gets more
+    let ran = [3, 30, 100].into_iter().any(|secs: u64| {
+        let started = Instant::now();
+        let (code, v, err) = r.json("", &["--timeout", &secs.to_string()], &[]);
+        assert!(started.elapsed() < Duration::from_secs(250), "gate waited for them: {v}");
+        assert_eq!((code, &v["commandExit"], &v["tested"]), (1, &Value::Null, &Value::Null), "{v}\n{err}");
+        assert!(error(&v).contains(&format!("--timeout {secs},")), "{v}");
+        files.iter().all(|f| f.is_file())
+    });
+    assert!(ran, "the command never got to start both");
+    for f in &files {
         let gone = || {
             if cfg!(windows) {
-                std::fs::remove_file(&f).is_ok()
+                std::fs::remove_file(f).is_ok()
             } else {
-                let pid = std::fs::read_to_string(&f).unwrap();
+                let pid = std::fs::read_to_string(f).unwrap();
                 !std::process::Command::new("kill").args(["-0", pid.trim()]).output().unwrap().status.success()
             }
         };
-        assert!((0..100).any(|_| gone() || { std::thread::sleep(Duration::from_millis(100)); false }), "{} is still held by what the command started", f.display());
+        let ended = (0..300).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            gone()
+        });
+        assert!(ended, "what wrote {} still runs", f.display());
     }
 }

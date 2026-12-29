@@ -54,7 +54,7 @@ Use `bun` instead of `npm` if you prefer. `npm run build` must compile the game 
 
 ### Luau
 
-A plain Luau repo works too (`git init -b main`): put the scripts under `src/` and skip the build. `gate push` and `gate land` deliver `.luau` files as Rojo would. `gate test` needs Jest in the project ("Testing" in [agents.md](agents.md)).
+A plain Luau repo works too (`git init -b main`): put the scripts under `src/` and skip the build. `gate push` and `gate land` deliver `.luau` files as Rojo would. `gate test` needs Jest in the project, or a command that runs your tests outside Studio, named in the project file: `"gate": {"test": {"command": "lune run tests"}}` ("Testing" in [agents.md](agents.md)).
 
 ### Blood
 
@@ -69,7 +69,7 @@ blood run -- quick           # plays the tests, seconds after an edit
 blood run -- build           # the Luau, in games/harbour/.out
 ```
 
-gate knows such a game by itself: `gate land` builds it, and nothing has to be set up for that. Run every gate command of this guide in `games/harbour`, where its project file is.
+gate knows such a game by itself: `gate land` builds it, `gate test` plays its tests outside Studio, and nothing has to be set up for that. Run every gate command of this guide in `games/harbour`, where its project file is.
 
 ## 4. Write the project files
 
@@ -180,10 +180,11 @@ gate copy rm <task>                                # when the task is done
 git worktree add ../game-<task> -b <task> main
 cd ../game-<task>
 blood run -- quick "door"                          # after each edit: the tests with this word in their name
-blood run -- test                                  # before main: all of them, as the Luau that Roblox gets
+cd games/harbour                                   # gate runs where the project file is
+gate test                                          # before main: all of them, as the Luau that Roblox gets
 git merge main                                     # then test again
 git -C <main worktree> merge --ff-only <task>
-cd games/harbour && gate land                      # builds the game and delivers it
+gate land                                          # builds the game and delivers it
 ```
 
 Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. In `games/harbour`: `gate copy new --id <task>`, `gate studio up <task> --wait`, and after each `blood run -- build` a `gate push`.

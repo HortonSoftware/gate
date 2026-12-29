@@ -130,8 +130,8 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn couldnt(exit: Option<i32>, error: String) -> Outcome {
-        Outcome { code: 1, exit, counts: no_counts(), error: Some(error), warning: None }
+    fn couldnt(error: String) -> Outcome {
+        Outcome { code: 1, exit: None, counts: no_counts(), error: Some(error), warning: None }
     }
 
     /// The line `gate test` ends with in text mode.
@@ -160,7 +160,7 @@ pub fn run(line: &str, dir: &Path, json_mode: bool, limit: Option<Duration>) -> 
     // a new folder, so that a report found there is this run's
     let scratch = std::env::temp_dir().join(format!("gate-test-{}", crate::engine::nonce()));
     if let Err(e) = std::fs::create_dir_all(&scratch) {
-        return Outcome::couldnt(None, format!("couldn't make {} for the tests' report: {e}", scratch.display()));
+        return Outcome::couldnt(format!("couldn't make {} for the tests' report: {e}", scratch.display()));
     }
     let file = scratch.join("report.json");
     let mut c = crate::land::shell(line);
@@ -176,9 +176,9 @@ pub fn run(line: &str, dir: &Path, json_mode: bool, limit: Option<Duration>) -> 
         Ok(Some(status)) => judge(line, dir, status, read_report(&file)),
         Ok(None) => {
             let secs = limit.map_or(0, |l| l.as_secs());
-            Outcome::couldnt(None, format!("the tests ran longer than --timeout {secs}, so gate stopped `{line}` and everything it had started. Give it more seconds, or leave --timeout out: there is no limit then"))
+            Outcome::couldnt(format!("the tests ran longer than --timeout {secs}, so gate stopped `{line}` and everything it had started. Give it more seconds, or leave --timeout out: there is no limit then"))
         }
-        Err(e) => Outcome::couldnt(None, format!("couldn't start the project's test command `{line}` in {}: {e}", dir.display())),
+        Err(e) => Outcome::couldnt(format!("couldn't start the project's test command `{line}` in {}: {e}", dir.display())),
     };
     let _ = std::fs::remove_dir_all(&scratch);
     out
@@ -269,7 +269,7 @@ fn not_started(line: &str, dir: &Path, exit: Option<i32>) -> Option<String> {
 }
 
 /// Runs `c` for at most `limit`. None: it was still running, so it was ended with everything it had
-/// started.
+/// started. (The job closes on return: what a command in time left running ends then, too.)
 #[cfg(windows)]
 fn within(c: &mut Command, limit: Duration) -> Result<Option<ExitStatus>, String> {
     let (mut child, job) = crate::engine::run::win::Job::start(c)?;

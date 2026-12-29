@@ -40,6 +40,13 @@ Exit codes:
      didn't start the run (`notStarted`, ends at once), the run timed out, or no test ran
   2  a test failed, or a spec file failed to load
 
+With a test command of the project's own (\"gate\": {\"test\": {\"command\": \"..\"}} in the project
+file, or a game written in Blood; no Studio, no serve needed):
+  0  the command ended with 0
+  1  it couldn't be started, ran past --timeout, or failed although its report names no failed
+     test; or its report says that no test ran
+  2  it ended with anything else, or its report names a failed test
+
 With --tier engine|auto (r-engine, no Studio, no serve needed):
   0  every counted test passed (routed files not run leave `complete: false`)
   1  r-engine missing or too old, a bad project or studioOnly glob, the r-engine process failed,
@@ -254,22 +261,28 @@ enum Cmd {
         port: u16,
     },
     /// Run the project's Jest specs in a fresh test place, in a hidden Studio the running gate
-    /// serve starts and stops (replaces jest-roblox). Build first. Needs gate serve.
+    /// serve starts and stops (replaces jest-roblox). Build first. Needs gate serve. A project
+    /// with a test command of its own ("gate": {"test": {"command": ".."}} in the project file, or
+    /// a game written in Blood) needs neither: gate runs that command, outside Studio.
     #[command(after_help = TEST_EXIT_CODES)]
     Test {
         /// Spec files or folders (src/ or out/), or Jest path regexes. Default: every spec (with
-        /// paths or -t the tested commit is recorded as partial: only some specs ran).
+        /// paths or -t the tested commit is recorded as partial: only some specs ran). A test
+        /// command of the project's own gets each at its end, as one argument.
         paths: Vec<String>,
-        /// Only tests whose full name matches this regex (Jest's testNamePattern).
+        /// Only tests whose full name matches this regex (Jest's testNamePattern). A test command
+        /// of the project's own gets it as it gets the paths.
         #[arg(short = 't', long = "test-name-pattern")]
         test_name_pattern: Option<String>,
         /// The test project (default test.project.json, else default.project.json).
         #[arg(long)]
         project: Option<PathBuf>,
-        /// Seconds the tests may run (after the place is built). A test Studio that doesn't start
-        /// the run ends it sooner (exit 1, notStarted).
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
+        /// Seconds the tests may run (after the place is built; default 300). A test Studio that
+        /// doesn't start the run ends it sooner (exit 1, notStarted). A test command of the
+        /// project's own has no limit unless this is given; past it gate stops the command and
+        /// everything it started.
+        #[arg(long)]
+        timeout: Option<u64>,
         /// When there isn't RAM for another hidden Studio, wait (up to 10 minutes) instead of
         /// failing. Test Studios don't take a copy slot (maxStudios).
         #[arg(long)]
@@ -289,12 +302,14 @@ enum Cmd {
         /// otherwise, until it sees a sign-in).
         #[arg(long, conflicts_with = "copy")]
         force: bool,
-        /// Where the specs run: studio (a hidden test Studio through serve), engine (r-engine,
-        /// no Studio, no serve: the inner loop; files it can't be trusted for, and every file it
-        /// failed, are reported as routed; its failures with no Studio verdict count as
-        /// unconfirmed), auto (engine, then the routed files in Studio when serve answers).
-        #[arg(long, value_enum, default_value_t = Tier::Studio)]
-        tier: Tier,
+        /// Where the specs run: studio (a hidden test Studio through serve; the default), engine
+        /// (r-engine, no Studio, no serve: the inner loop; files it can't be trusted for, and
+        /// every file it failed, are reported as routed; its failures with no Studio verdict
+        /// count as unconfirmed), auto (engine, then the routed files in Studio when serve
+        /// answers). Naming one (or --copy) runs the Jest specs also in a project with a test
+        /// command of its own.
+        #[arg(long, value_enum)]
+        tier: Option<Tier>,
         /// r-engine workers (1-16; default: free cores and RAM, at most 4). Engine tier only.
         #[arg(long)]
         workers: Option<u32>,
@@ -1329,7 +1344,19 @@ fn main() {
             land(&LandArgs { project, place, branch, integration_owner, build, dry_run, force, partial, init, wait: Duration::from_secs(wait), again, min_gate, replace, take_ours, preserve_unit, remove_unit, code_only, allow_stale, take_values, json, port })
         }
         Cmd::Test { paths, test_name_pattern, project, timeout, wait, copy, sound, force, tier, workers, file_timeout, then_studio, strict, json, port } => {
-            let timeout = Duration::from_secs(timeout.max(1));
+            // a project file that isn't there is for the Jest run to report
+            if let Ok(file) = gate::server::canonical(&test_project_file(project.clone())) {
+                let inside = std::env::var_os(gate::testcommand::INSIDE).is_some_and(|v| !v.is_empty());
+                let own = gate::testcommand::choose(&file, tier.is_some() || copy.is_some(), inside).unwrap_or_else(|e| finish_err(json, 1, e));
+                if let Some(own) = own {
+                    if wait || sound || force || workers.is_some() || file_timeout.is_some() || then_studio || strict {
+                        finish_err(json, 1, own.takes_no_jest_flags());
+                    }
+                    run_own_tests(&own, paths, test_name_pattern, &file, timeout.map(|s| Duration::from_secs(s.max(1))), json)
+                }
+            }
+            let timeout = timeout.map_or(gate::testrun::DEFAULT_TIMEOUT, |s| Duration::from_secs(s.max(1)));
+            let tier = tier.unwrap_or(Tier::Studio);
             if tier == Tier::Studio {
                 if workers.is_some() || file_timeout.is_some() || then_studio || strict {
                     finish_err(json, 1, "--workers, --file-timeout, --then-studio and --strict are for --tier engine (or auto); plain gate test runs in Studio");
@@ -3289,7 +3316,7 @@ fn land(a: &LandArgs) {
         out["build"] = json!(build.command);
         out["buildFrom"] = json!(build.source);
         if build.source == "package.blood" {
-            if let Err(e) = gate::transfusion::need_blood() {
+            if let Err(e) = gate::transfusion::need_blood("name another build with --build") {
                 land_end(jm, out, 1, Some(&e), started);
             }
         }
@@ -4797,18 +4824,59 @@ fn test_copy(project: &Path) -> Result<String, String> {
 }
 
 /// The test project: `--project`, else `test.project.json`, else `default.project.json`.
-fn test_project(project: Option<PathBuf>, json_mode: bool) -> PathBuf {
-    let project = project.unwrap_or_else(|| {
+fn test_project_file(project: Option<PathBuf>) -> PathBuf {
+    project.unwrap_or_else(|| {
         let t = PathBuf::from("test.project.json");
         if t.is_file() {
             t
         } else {
             PathBuf::from("default.project.json")
         }
-    });
+    })
+}
+
+/// [`test_project_file`], which must be there.
+fn test_project(project: Option<PathBuf>, json_mode: bool) -> PathBuf {
+    let project = test_project_file(project);
     gate::server::canonical(&project).unwrap_or_else(|e| {
         finish_err(json_mode, 1, format!("project file {}: {e}. Run in the project folder or pass --project <file>", project.display()))
     })
+}
+
+/// `gate test` in a project with a test command of its own: runs it here, with `paths` and `name`
+/// at its end, and reports. No serve, no Studio, no copy.
+fn run_own_tests(own: &gate::testcommand::TestCommand, paths: Vec<String>, name: Option<String>, project: &Path, limit: Option<Duration>, json_mode: bool) -> ! {
+    let started = Instant::now();
+    if own.from == "package.blood" {
+        gate::transfusion::need_blood("name another test command in the project file (gate.test.command)").unwrap_or_else(|e| finish_err(json_mode, 1, e));
+    }
+    let names: Vec<String> = paths.into_iter().chain(name).collect();
+    let line = own.line(&names).unwrap_or_else(|e| finish_err(json_mode, 1, e));
+    let head = gate::testrun::head_of(project);
+    eprintln!("testing: {line}");
+    let r = gate::testcommand::run(&line, &own.dir, json_mode, limit);
+    let tested = gate::copies::Copies::open().ok().and_then(|c| gate::testrun::record_run(&c, project, None, gate::testcommand::RAN_IN, head, !names.is_empty(), r.code));
+    if let Some(e) = tested.as_ref().and_then(|t| t["error"].as_str()) {
+        eprintln!("gate: WARNING: {e}");
+    }
+    if json_mode {
+        let mut v = json!({
+            "tier": "command", "command": line, "commandFrom": own.from, "commandExit": r.exit, "project": display_path(project),
+            "error": r.error, "warnings": r.warning.iter().collect::<Vec<_>>(), "tested": tested,
+            "ms": started.elapsed().as_millis() as u64, "exitCode": r.code,
+        });
+        v.as_object_mut().unwrap().extend(r.counts);
+        println!("{v}");
+    } else {
+        if let Some(w) = &r.warning {
+            eprintln!("gate: WARNING: {w}");
+        }
+        match &r.error {
+            Some(e) => eprintln!("gate: {e}"),
+            None => println!("{}", r.text(started.elapsed())),
+        }
+    }
+    std::process::exit(r.code);
 }
 
 /// `gate test`: checks the project here, asks serve to run it, waits, reports. `copy`: `--copy`,

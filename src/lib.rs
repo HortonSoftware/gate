@@ -38,6 +38,7 @@ pub mod settings_guard;
 pub mod studio_dir;
 pub mod studio_log;
 pub mod studios;
+pub mod testcommand;
 pub mod testrun;
 pub mod trace;
 pub mod transfusion;

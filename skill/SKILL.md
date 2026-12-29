@@ -50,7 +50,7 @@ This is the only Roblox skill. A place without gate (no project file with `serve
 git worktree add ../<repo>-<card> -b <card> main
 cd ../<repo>-<card>
 rokit install                     # the project's tools (blink, rojo, ...) when it has a rokit.toml
-bun install && bun run build      # or the project's own build; a Luau project has none
+bun install && bun run build      # or the project's own build; a Luau project has none; a game in Blood: blood run -- build <game>
 ```
 
 Build before the copy's Studio starts: serve pushes the worktree's built project into the copy as soon as its plugin connects. Build tools come from rokit (`rokit install`), not from whatever happens to be on PATH: a build that says `'blink' is not recognized` (or `command not found`) is a missing tool, so run `rokit install` and build again.

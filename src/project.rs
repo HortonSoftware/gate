@@ -384,7 +384,8 @@ impl Walker {
                     return Ok(());
                 }
             } else if !optional {
-                return Err(format!("{} points at {}, which doesn't exist", path.join("."), full.display()));
+                let how = crate::transfusion::unbuilt(&full).map(|h| format!("; {h}")).unwrap_or_default();
+                return Err(format!("{} points at {}, which doesn't exist{how}", path.join("."), full.display()));
             }
         } else if !service {
             let inst = DInst { class: class.unwrap_or("Folder").into(), ..Default::default() };

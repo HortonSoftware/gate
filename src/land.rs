@@ -856,17 +856,19 @@ pub fn provenance(
 pub struct Build {
     /// None: nothing to build (a Luau project whose files are the build).
     pub command: Option<String>,
-    /// `flag`, `project` (`gate.land.build` in the project file), `package.json`, or `none`.
+    /// `flag`, `project` (`gate.land.build` in the project file), `package.json`, `package.blood`
+    /// (a game written in Blood), or `none`.
     pub source: &'static str,
-    /// Where it runs: the folder of the package.json it came from, else None (the project
-    /// file's folder).
+    /// Where it runs: the folder of the package.json it came from, or the one a Blood game's
+    /// command runs in, else None (the project file's folder).
     pub dir: Option<std::path::PathBuf>,
 }
 
 /// Picks the build command: `--build` first (empty means none), then the project file's
 /// `gate.land.build`, then the `build` script of the nearest package.json from the project
 /// file's folder up to `root` (a multi-place repo keeps it at the root; the build then runs
-/// there, with an install first), else none.
+/// there, with an install first), else none. A game written in Blood (`transfusion::game_in`)
+/// is built with its repo's own command, unless its folder has a package.json too.
 pub fn build_command(project_file: &Path, flag: Option<&str>, root: &Path) -> Result<Build, String> {
     let some = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
     if let Some(f) = flag {
@@ -879,6 +881,7 @@ pub fn build_command(project_file: &Path, flag: Option<&str>, root: &Path) -> Re
         return Ok(Build { command: some(s), source: "project", dir: None });
     }
     let mut folder = project_file.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut game = crate::transfusion::game_in(&folder).filter(|g| g.home.starts_with(root));
     loop {
         let pkg = folder.join("package.json");
         if let Ok(text) = std::fs::read_to_string(&pkg) {
@@ -890,6 +893,10 @@ pub fn build_command(project_file: &Path, flag: Option<&str>, root: &Path) -> Re
             }
             // the nearest package.json decides, even without a build script
             break;
+        }
+        // only the project's own folder can be a game, so this is nearer than any folder above
+        if let Some(g) = game.take() {
+            return Ok(Build { command: Some(g.build()), source: "package.blood", dir: Some(g.home) });
         }
         if folder == root || !folder.pop() || !folder.starts_with(root) {
             break;
@@ -1184,6 +1191,32 @@ mod tests {
         // the nearest package.json decides, even with no build script
         std::fs::write(gym.join("package.json"), r#"{"name":"x"}"#).unwrap();
         assert_eq!(build_command(&pf, None, &d).unwrap(), Build { command: None, source: "none", dir: None });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn build_command_of_a_game_in_blood() {
+        let d = scratch("build-blood");
+        let gym = d.join("games").join("gym");
+        std::fs::create_dir_all(&gym).unwrap();
+        let pf = gym.join("default.project.json");
+        std::fs::write(&pf, r#"{"name":"gym","tree":{}}"#).unwrap();
+        std::fs::write(d.join("package.blood"), r#"Package { name: "harbour", entry: "start.main", src: "lib/start" }"#).unwrap();
+        std::fs::write(gym.join("package.blood"), r#"Package { name: "gym", deps: [Dep { name: "place" }] }"#).unwrap();
+        // its repo's own command, where that runs
+        let blood = Build { command: Some("blood run -- build gym".into()), source: "package.blood", dir: Some(d.clone()) };
+        assert_eq!(build_command(&pf, None, &d).unwrap(), blood);
+        // nothing above the root it is given is read
+        assert_eq!(build_command(&pf, None, &gym).unwrap(), Build { command: None, source: "none", dir: None });
+        // a package.json further up isn't nearer; one beside the project file decides, as ever
+        std::fs::write(d.join("package.json"), r#"{"scripts":{"build":"rbxtsc"}}"#).unwrap();
+        assert_eq!(build_command(&pf, None, &d).unwrap(), blood);
+        std::fs::write(gym.join("package.json"), r#"{"scripts":{"build":"rbxtsc"}}"#).unwrap();
+        assert_eq!(build_command(&pf, None, &d).unwrap().source, "package.json");
+        // and so do the project file's own line and --build
+        std::fs::write(&pf, r#"{"name":"gym","gate":{"land":{"build":"cd ../.. && blood run -- build gym"}},"tree":{}}"#).unwrap();
+        assert_eq!(build_command(&pf, None, &d).unwrap().source, "project");
+        assert_eq!(build_command(&pf, Some("x"), &d).unwrap().source, "flag");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

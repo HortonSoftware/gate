@@ -37,7 +37,7 @@ gate skill install    # the roblox-gate skill, for Claude Code agents
 
 gate's built-in sign-in app is limited to 10 people until Roblox reviews it. If `gate login` is refused, make your own OAuth app ("Signing in" in the [README](../README.md#signing-in)), or set a user API key instead.
 
-Hidden Studios run on a Windows PC or a Mac with Studio installed. Each takes about 4-5 GB of RAM, so a 32 GB computer runs about three at once ("Memory budget" in the [README](../README.md#memory-budget)).
+Hidden Studios run on a Windows PC or a Mac with Studio installed. Each takes about 4-5 GB of RAM for a small place (up to 8-9 GB for a big one while it plays), so a 32 GB computer runs about three small ones at once ("Memory budget" in the [README](../README.md#memory-budget)).
 
 ## 3. Make the repo
 

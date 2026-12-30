@@ -329,6 +329,7 @@ fn plugin_copy_jobs_refuse_while_playing() {
         plugin.lines().any(|l| l.trim_start().starts_with("body.features = {") && l.contains(r#""playGuard""#)),
         "the plugin says playGuard in begin's features"
     );
+    assert!(plugin.lines().any(|l| l.trim_start().starts_with("body.features = {") && l.contains(r#""playRead""#)), "and playRead");
     let body = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugin/play_guard.luau")).unwrap();
     run(&body, "play_guard");
 }

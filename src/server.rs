@@ -595,6 +595,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether its plugin answers the world check while Studio plays (feature `playRead`).
+    fn reads_a_play(&self) -> bool {
+        self.live() && self.features.iter().any(|f| f == crate::world::unpulled::PLAY_READ_FEATURE)
+    }
+
     fn mark_dirty(&mut self) {
         self.dirty = true;
         self.last_change = Instant::now();
@@ -1290,7 +1295,7 @@ struct CopyView {
     test: bool,
     /// It has no Studio because Studio is signed out: why (`Studios::signed_out`).
     signed_out: Option<String>,
-    /// It is down because a reclaim stopped it for a waiter: the `lastKill` text.
+    /// It is down because a reclaim stopped it for a waiter, or as unused: the `lastKill` text.
     reclaimed: Option<String>,
 }
 
@@ -2170,7 +2175,7 @@ pub fn covers(claim: &str, path: &str) -> bool {
 /// Why a job can't start in copy `id` while a reclaim round holds it (its world check, or its
 /// stop).
 fn reclaiming_words(id: &str) -> String {
-    format!("copy {id} is being checked by a reclaim (idle while others waited); this request counts as use, so it stays up unless its stop had begun: run it again in a moment (if it went down, gate studio up {id} --wait starts it again)")
+    format!("copy {id} is being checked by a reclaim (it looked unused); this request counts as use, so it stays up unless its stop had begun: run it again in a moment (if it went down, gate studio up {id} --wait starts it again)")
 }
 
 /// The project a copy's first push delivers: the one `gate copy new` recorded, else
@@ -2788,6 +2793,7 @@ impl Gate {
     /// [`Gate::touched`] noting who asked.
     fn touched_by(&self, target: &Target, what: &'static str, by: Option<&crate::requester::Requester>) {
         if let (Some(id), Some(st)) = (target.copy(), &self.studios) {
+            st.used_by(id, by);
             st.touch_by(id, what, by.map(crate::requester::Requester::label));
         }
     }
@@ -4232,7 +4238,9 @@ impl Gate {
         // The play guard at the hand-out: a push or world job queued before the copy started
         // playing is given up unsent (design shared-studios.md part 5).
         if let (Some(id), Some(st)) = (target.copy(), &self.studios) {
-            let queued = self.jobs.get(&target).is_some_and(|j| j.state == JobState::Queued && j.regen.is_none() && j.record.is_empty());
+            // (reclaim's world check reads a copy that plays: it writes nothing)
+            let play_read = |j: &Job| j.world.as_ref().is_some_and(|w| w.check && w.spec["playRead"] == true) && !st.multiplayer(id);
+            let queued = self.jobs.get(&target).is_some_and(|j| j.state == JobState::Queued && j.regen.is_none() && j.record.is_empty() && !play_read(j));
             if let Some(why) = queued.then(|| st.in_use(id)).flatten() {
                 let mut j = self.jobs.remove(&target).unwrap();
                 let noun = job_noun(&j);
@@ -4850,15 +4858,17 @@ impl GateReclaim {
         };
         let started = Instant::now();
         let clock = st.world_clock(id);
-        // a copy that plays isn't read (the outbox would give the read up): clean only when it was
-        // found clean in this Studio and nobody worked in it since (world job, edit, push, touch)
-        if let Some(why) = st.in_use(id) {
+        // A copy that plays is read like any other when its plugin can (`playRead`: the Edit
+        // DataModel, which a play leaves alone). Else, and in a multiplayer test: clean only when
+        // it was found clean in this Studio and nobody worked in it since (world job, edit, push,
+        // touch)
+        if let Some(why) = st.in_use(id).filter(|_| !self.reads_a_play(&st, id)) {
             let g = self.0.lock().unwrap_or_else(|p| p.into_inner());
             let reuse = match (g.reclaim_clean.get(id), clock) {
                 (Some((seq, at)), Some((now_seq, seen))) => *seq == now_seq && seen.is_none_or(|s| s < *at),
                 _ => false,
             };
-            return if reuse { WorldCheck::Clean } else { WorldCheck::Unknown(format!("it is playing ({why}), gate reads nothing from a copy while it plays, and it wasn't found clean before")) };
+            return if reuse { WorldCheck::Clean } else { WorldCheck::Unknown(format!("it is playing ({why}), its Gate plugin can't read its world meanwhile (no `{}` feature, or a multiplayer test), and it wasn't found clean before: stop the play, or run gate plugin install and restart its Studio", crate::world::unpulled::PLAY_READ_FEATURE)) };
         }
         let trust_stamp = {
             let g = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -4907,6 +4917,12 @@ impl GateReclaim {
         verdict
     }
 
+    /// Whether copy `id`'s plugin answers the world check while the copy plays.
+    fn reads_a_play(&self, st: &crate::studios::Studios, id: &str) -> bool {
+        let target = Target::Copy(id.to_string());
+        !st.multiplayer(id) && self.0.lock().unwrap_or_else(|p| p.into_inner()).sessions.get(&target).is_some_and(Session::reads_a_play)
+    }
+
     /// Queues one read job `spec` for copy `id`'s plugin and waits for its answer until `until`; a
     /// job still in the slot then is taken out.
     fn check_read(&self, id: &str, spec: Value, until: Instant, wait: Duration) -> Result<CheckAnswer, String> {
@@ -4945,7 +4961,7 @@ impl Gate {
 
     /// Queues one of reclaim's world checks, a copy read job `spec`, in `target`'s push slot. It
     /// touches nothing: no activity, no hold. Err: why it can't be asked.
-    fn queue_check(&mut self, target: &Target, spec: Value) -> Result<u64, String> {
+    fn queue_check(&mut self, target: &Target, mut spec: Value) -> Result<u64, String> {
         let s = self.sessions.get(target).filter(|s| s.live()).ok_or("its Studio's Gate plugin isn't connected")?;
         let feature = crate::world::unpulled::CHECK_FEATURE;
         if !s.features.iter().any(|f| f == feature) {
@@ -4957,9 +4973,13 @@ impl Gate {
         if let Some(j) = self.jobs.get(target) {
             return Err(format!("job {} is still in its slot", j.id));
         }
-        // gate reads nothing from a copy that plays (the outbox would give the read up)
-        if let Some(why) = target.copy().and_then(|id| self.studios.as_ref()?.in_use(id)) {
-            return Err(format!("it is playing ({why}), and gate reads nothing from a copy while it plays"));
+        // a play may begin at any moment: the read says it may be answered during one
+        if s.reads_a_play() {
+            spec["playRead"] = json!(true);
+        }
+        let in_the_way = |st: &crate::studios::Studios, id: &str| st.in_use(id).filter(|_| spec["playRead"] != true || st.multiplayer(id));
+        if let Some(why) = target.copy().and_then(|id| in_the_way(self.studios.as_ref()?, id)) {
+            return Err(format!("it is playing ({why}), and its Gate plugin can't read its world meanwhile"));
         }
         self.next_job += 1;
         let work = WorldWork {
@@ -5070,7 +5090,10 @@ pub fn serve(server: tiny_http::Server, gate: Arc<Mutex<Gate>>, stop: Arc<Atomic
                         // its stops run on a thread of their own too: never a sleep here
                         std::thread::spawn(move || {
                             let _flag = flag;
-                            let _ = st.reclaim_round(reclaim);
+                            // who waits comes first; else a copy nobody uses may be closed
+                            if st.reclaim_round(reclaim.clone()).is_none() {
+                                let _ = st.idle_close_round(reclaim);
+                            }
                         });
                     }
                 }

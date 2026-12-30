@@ -1323,7 +1323,7 @@ local function begin(): boolean
 	if IS_COPY then
 		body.copy = { id = COPY_ID, sourcePlace = if type(COPY_SOURCE) == "number" then COPY_SOURCE else nil }
 	end
-	body.features = { "test", "testStart", "world", "worldLand", "regen", "serviceProps", "modelOpen", "terrain", "terrainLand", "copyTest", "terrainMerge", "liveRead", "pullShared", "worldMirror", "refreshPaths", "copyRead", "studioVersion", "assets", "playGuard", "worldCheck", "stampAfter" }
+	body.features = { "test", "testStart", "world", "worldLand", "regen", "serviceProps", "modelOpen", "terrain", "terrainLand", "copyTest", "terrainMerge", "liveRead", "pullShared", "worldMirror", "refreshPaths", "copyRead", "studioVersion", "assets", "playGuard", "worldCheck", "stampAfter", "playRead" }
 	-- feature "studioVersion" (no protocol bump): Studio's version(), which serve records per copy
 	-- for gate world status --shared and shows in gate status for a place.
 	pcall(function()
@@ -6523,8 +6523,11 @@ local function runWorld(forSession: string, job: number, w: any): { any }
 	local units = if type(w.units) == "table" then w.units else {}
 	local shared = w.shared == true
 	-- play guard (feature playGuard): a copy that plays takes no world job; serve refuses them
-	-- too, this closes the gap after its hand-out
-	if IS_COPY and not shared and playingNow() == true then
+	-- too, this closes the gap after its hand-out. Reclaim's world check may read all the same
+	-- (feature playRead): a play runs in DataModels of its own and leaves this one alone, unless
+	-- Run simulates right here
+	local playRead = w.playRead == true and w.kind == "read" and not RunService:IsRunning()
+	if IS_COPY and not shared and not playRead and playingNow() == true then
 		for _, u in units do
 			table.insert(results, { unit = u.id, error = PLAY_REFUSAL })
 		end

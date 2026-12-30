@@ -394,6 +394,24 @@ mod skill_tests {
         assert!(skill.contains("gate touch --hook") && skill.contains("Never install it"), "the hook is opt-in");
     }
 
+    /// Closing a copy the next step doesn't need is one of the numbered main rules, for one's own
+    /// copies only, and the Resources section agrees: what gate closes by itself, and what is lost.
+    #[test]
+    fn skill_makes_closing_an_unneeded_copy_a_main_rule() {
+        let skill = SKILL_FILES[0].1.replace("\r\n", "\n");
+        let part = |from: &str| skill.split(from).nth(1).and_then(|t| t.split("\n## ").next()).unwrap().to_string();
+        let rules = part("\n## Rules\n");
+        let rule = rules.lines().find(|l| l.starts_with("10. ")).expect("rule 10");
+        for has in ["resources are precious", "`gate studio down <card>`", "`gate world pull`", "`gate studio up <card> --wait`", "before you end your turn", "never close the person's Studio or another agent's copy"] {
+            assert!(rule.contains(has), "rule 10 lacks {has:?}: {rule}");
+        }
+        let res = part("\n## Resources: share the PC\n");
+        for has in ["(rule 10)", "depends on the place", "closed as unused", "after 10 minutes without use, or 15 for a play", "gate sees only edits in declared units and terrain boxes"] {
+            assert!(res.contains(has), "Resources lacks {has:?}");
+        }
+        assert!(!res.contains("3.7 GB"), "an old figure of one small place");
+    }
+
     #[test]
     fn skill_frontmatter_names_it() {
         // a checkout may have turned the file's line ends into CRLF

@@ -26,6 +26,28 @@ do
 	check(#ts == 2 and ts[1].unit == "0_0_0" and ts[1].error == PLAY_REFUSAL and ts[2].error == PLAY_REFUSAL, "terrain: every box and the slots refused playing")
 	check(SERIALIZE_TEXT({ WS }) == before and recordings == 0, "nothing written, no recording")
 
+	-- reclaim's world check (feature playRead) reads all the same during Play or a test, which run in
+	-- DataModels of their own (EditModeActive false, RunService not running here)
+	local sts = game:GetService("StudioTestService")
+	game:GetService("CollectionService")._extra.GetTagged = function()
+		return {}
+	end
+	PLAYING = false
+	sts._extra.EditModeActive = false
+	check(playingNow() == true, "a play elsewhere reads as playing")
+	local isRead = { { id = "foo", path = "Workspace.Foo" } }
+	local cr = runWorld("s", 20, { kind = "read", check = true, playRead = true, units = isRead })
+	check(#cr == 1 and cr[1].error == nil and cr[1].found == true and type(cr[1].fp) == "string", "playRead: the check read is answered " .. encodeJson(cr[1]))
+	local tr = runWorld("s", 21, { kind = "read", playRead = true, units = {}, terrain = { boxes = { { id = "0_0_0", corner = { 0, 0, 0 }, have = true } }, slots = true } })
+	check(#tr == 2 and tr[1].error == nil and tr[2].error == nil, "playRead: terrain too " .. encodeJson(tr))
+	check(runWorld("s", 22, { kind = "read", check = true, units = isRead })[1].error == PLAY_REFUSAL, "a read that doesn't say playRead is refused")
+	check(runWorld("s", 23, { kind = "apply", playRead = true, units = isRead })[1].error == PLAY_REFUSAL, "playRead lets nothing write")
+	check(SERIALIZE_TEXT({ WS }) == before and recordings == 0, "playRead: nothing written, no recording")
+	-- Run simulates in this DataModel: what it holds isn't what was edited
+	PLAYING = true
+	check(runWorld("s", 24, { kind = "read", check = true, playRead = true, units = isRead })[1].error == PLAY_REFUSAL, "playRead: refused while Run simulates here")
+	sts._extra.EditModeActive = nil
+
 	PLAYING = false
 	UPLOADS = {}
 	table.insert(OUTBOX, json({ job = 10, ops = { { op = "nonsense" } } }))

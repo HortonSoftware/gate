@@ -136,26 +136,39 @@ fn has_ended(_pid: u32) -> bool {
     false
 }
 
-/// The command lines `list` gives, lowercase, once there is one for every pid of `pids` that
-/// hasn't `ended`. Asked a few times: one may start or end in between.
+/// Looks in a row at which one Studio may stay unread before [`read_all`] gives up.
+const SAME_UNREAD: u32 = 3;
+/// Looks [`read_all`] takes at most, 50 ms apart, however many Studios start meanwhile.
+const MAX_LOOKS: u32 = 10;
+
+/// The command lines `list` gives, lowercase, once one look has one for every pid of `pids` that
+/// hasn't `ended`. One may start or end in between, so it looks again until the same Studio stayed
+/// unread [`SAME_UNREAD`] looks in a row, or [`MAX_LOOKS`] in all.
 fn read_all(
     list: &dyn Fn() -> Result<Vec<(u32, String)>, String>,
     pids: &dyn Fn() -> Result<Vec<u32>, String>,
     ended: &dyn Fn(u32) -> bool,
 ) -> Result<Vec<String>, String> {
-    let mut unread = None;
-    for n in 0..3 {
+    // the Studios unread at the last look, and for how many looks in a row
+    let mut unread: Vec<(u32, u32)> = vec![];
+    for n in 0..MAX_LOOKS {
         if n > 0 {
             std::thread::sleep(Duration::from_millis(50));
         }
         let lines = list()?;
         let read = |pid: u32| lines.iter().any(|(p, line)| *p == pid && !line.trim().is_empty());
-        unread = pids()?.into_iter().find(|p| !read(*p) && !ended(*p));
-        if unread.is_none() {
+        let before = |pid: u32| unread.iter().find(|(p, _)| *p == pid).map_or(0, |(_, looks)| *looks);
+        let now: Vec<(u32, u32)> = pids()?.into_iter().filter(|p| !read(*p) && !ended(*p)).map(|p| (p, before(p) + 1)).collect();
+        if now.is_empty() {
             return Ok(lines.into_iter().map(|(_, line)| line.to_lowercase()).collect());
         }
+        if let Some((pid, _)) = now.iter().find(|(_, looks)| *looks >= SAME_UNREAD) {
+            return Err(format!("the command line of the Studio with pid {pid} can't be read"));
+        }
+        unread = now;
     }
-    Err(format!("the command line of the Studio with pid {} can't be read", unread.unwrap_or_default()))
+    let pid = unread.first().map_or(0, |(p, _)| *p);
+    Err(format!("Studios kept starting, and the command line of the one with pid {pid} wasn't read yet"))
 }
 
 /// Whether a Studio with one of these command lines ([`studio_lines`]) has the copy of `f` open
@@ -552,6 +565,50 @@ mod tests {
         // no process list
         assert!(read_all(&|| Err("no list".into()), &|| Ok(vec![]), &alive).is_err());
         assert!(read_all(&lines(&[]), &|| Err("no list".into()), &alive).is_err());
+    }
+
+    /// [`read_all`] where look `n` (from 1) lists `at(n).0` and then finds the pids `at(n).1`
+    /// running; with how many looks it took.
+    fn looks(at: impl Fn(u32) -> (Vec<u32>, Vec<u32>)) -> (Result<Vec<String>, String>, u32) {
+        let n = std::cell::Cell::new(0);
+        let list = || {
+            n.set(n.get() + 1);
+            Ok(at(n.get()).0.into_iter().map(|p| (p, format!("Studio {p}"))).collect())
+        };
+        let got = read_all(&list, &|| Ok(at(n.get()).1), &|_| false);
+        (got, n.get())
+    }
+
+    #[test]
+    fn different_studios_starting_at_each_look_dont_count_as_one_that_cant_be_read() {
+        // Studio 1 runs all along; at each of the first five looks another one starts after the list
+        let (got, n) = looks(|n| {
+            let listed: Vec<u32> = (1..=n.min(6)).collect();
+            let running = (1..=(n + 1).min(6)).collect();
+            (listed, running)
+        });
+        assert_eq!(got.unwrap(), ["studio 1", "studio 2", "studio 3", "studio 4", "studio 5", "studio 6"]);
+        assert_eq!(n, 6, "answers only from the look that read every one");
+
+        // one unread twice, then read, starts again from nothing
+        let (got, n) = looks(|n| (if n % 3 == 0 || n > 6 { vec![1] } else { vec![] }, if n % 3 == 0 { vec![1, 90 + n] } else { vec![1] }));
+        assert_eq!((got.unwrap(), n), (vec!["studio 1".to_string()], 7));
+
+        // they never stop starting: it ends all the same, and not with an answer
+        let (got, n) = looks(|n| ((1..=n).collect(), (1..=n + 1).collect()));
+        assert!(got.unwrap_err().contains("kept starting"));
+        assert_eq!(n, MAX_LOOKS);
+    }
+
+    #[test]
+    fn a_studio_that_stays_unread_ends_the_looks_even_while_others_start() {
+        let (got, n) = looks(|_| (vec![1], vec![1, 2]));
+        assert!(got.unwrap_err().contains("pid 2 can't be read"));
+        assert_eq!(n, SAME_UNREAD);
+        // behind a new one at every look
+        let (got, n) = looks(|n| (vec![1], vec![1, 100 + n, 2]));
+        assert!(got.unwrap_err().contains("pid 2 can't be read"));
+        assert_eq!(n, SAME_UNREAD);
     }
 
     #[test]

@@ -58,7 +58,12 @@ fn register(c: &Copies, id: &str, worktree: Option<&Path>) -> CopyEntry {
 
 /// The fake started outside gate (as an earlier serve's leftover would be), naming `file`.
 fn stray(file: &Path) -> Child {
-    let mut cmd = Command::new(fake_studio());
+    stray_of(&fake_studio(), file)
+}
+
+/// [`stray`], started from `exe`, the fake or a copy of it.
+fn stray_of(exe: &Path, file: &Path) -> Child {
+    let mut cmd = Command::new(exe);
     cmd.arg(file).args(["--sleep-ms", "60000"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -68,8 +73,9 @@ fn stray(file: &Path) -> Child {
     let child = cmd.spawn().unwrap();
     // The orphan sweep and recovery guard both look for the file in the process list.
     let name = file.file_name().unwrap().to_str().unwrap();
+    let program = exe.file_name().unwrap().to_str().unwrap();
     until("the stray Studio names its file", || {
-        gate::runner::list_processes_named(&fake_name()).unwrap().iter().any(|(pid, line)| *pid == child.id() && line.contains(name))
+        gate::runner::list_processes_named(program).unwrap().iter().any(|(pid, line)| *pid == child.id() && line.contains(name))
     });
     child
 }
@@ -1250,8 +1256,16 @@ fn a_copys_auto_recovery_files_move_when_its_studio_ends() {
     let c = Copies::new(&home);
     let entry = register(&c, &id, None);
     register(&c, &next, None);
+    // Files stay put while any running Studio's command line isn't read yet, and other tests start
+    // Studios all the time: on Windows this test's fakes run under a name of their own.
+    let mut fake = supervised_fake();
+    if cfg!(windows) {
+        let own = root.join(format!("gate-fake-recovery-{}.exe", std::process::id()));
+        std::fs::copy(&fake, &own).unwrap();
+        fake = own;
+    }
     let mut cfg = Config::new(Budget::default(), Arc::new(|| Ok(64 * 1024)));
-    cfg.exe = Some(supervised_fake());
+    cfg.exe = Some(fake.clone());
     cfg.desktop = TEST_DESKTOP.into();
     let mut copies = Copies::new(&home);
     copies.autosaves = Some(saves.clone());
@@ -1298,7 +1312,7 @@ fn a_copys_auto_recovery_files_move_when_its_studio_ends() {
 
     // another gate home's copy of the same id is open in a Studio: they may be its files
     let elsewhere = root.join("other").join(entry.studio_name());
-    let mut other = stray(&elsewhere);
+    let mut other = stray_of(&fake, &elsewhere);
     up(&id);
     save(&id, 0);
     assert_eq!(st.down(&id).1["stopped"], true, "what can't go never fails the stop");

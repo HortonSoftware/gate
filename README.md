@@ -234,7 +234,7 @@ Team Create can leave a `ProceduralModel` with every generated part twice, after
 
 ## Memory budget
 
-Each hidden Studio takes about 4-5 GB of RAM. Free memory decides how many run:
+Each hidden Studio takes about 4-5 GB of RAM for a small place, up to 8-9 GB for a big one while it plays. Free memory decides how many run:
 
 - A Studio starts only if 8 GB stays free after it, counting what the running Studios will still grow into. At most 3 copy Studios run at once; `gate test` Studios don't count against that, only against RAM.
 - Studios start one after another: the next waits until the last one has signed in, usually about 7 s. Two that sign in at the same moment can sign you out of Studio.

@@ -1661,7 +1661,9 @@ impl Studios {
             };
             if r.0 == 200 {
                 let mut v = r.1;
-                inner.note_user(id, by.as_ref());
+                if need == Need::Copy {
+                    inner.note_user(id, by.as_ref()); // (each test run has an id of its own)
+                }
                 if let Some(e) = inner.queue.remove(id) {
                     let waited = e.since.elapsed();
                     v["waitedMs"] = json!(waited.as_millis() as u64);

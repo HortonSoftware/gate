@@ -38,6 +38,7 @@ pub mod settings_guard;
 pub mod studio_dir;
 pub mod studio_log;
 pub mod studios;
+pub mod testcommand;
 pub mod testrun;
 pub mod trace;
 pub mod transfusion;
@@ -413,6 +414,37 @@ mod skill_tests {
         for cmd in ["gate copy new --id <card>", "gate copy new --id <card> --tests", "gate test --copy", "gate studio up <card> --wait", "gate-<card>.rbxl", "gate push", "gate test", "gate land", "gate copy rm <card>", "gate copy prune", "gate copy refresh <card>", "gate copy refresh <card> --paths", "EndTest", "gate world add", "gate world pull", "gate world push", "gate world status", "gate world tree", "gate world adopt <unit> --shared", "gate world pull <unit> --from shared", "gate world merge <unit>", "gate world assets", "gate world assets <unit> --dry-run", "gate upload <file>", "gate upload record <file> --asset-id <id>", "~/RobloxUploads", "--take-ours", "PlayLock.<COMPUTER>", "gate view world/units/<unit>.rbxm --shots", "gate doctor", "gate doctor --fix", "gate world coord", "gate view --copy", "gate world status --shared", "gate serve --mirror <repo>", "\"worldMirror\": true", "gate world stale", "gate world stamp", "--allow-stale", "gate-inputs.json", "gate world pull <unit>", "--tier engine --json", "--then-studio", "gate engine install", "gate engine status"] {
             assert!(skill.contains(cmd), "SKILL.md lacks {cmd:?}");
         }
+    }
+
+    /// A game written in Blood is tested outside Studio. The skill says so where it first sends an
+    /// agent to a copy, and never sends one without a copy to `gate push`, which would then go into
+    /// the shared place.
+    #[test]
+    fn skill_asks_for_no_copy_of_a_game_in_blood_and_for_no_push_without_one() {
+        let skill = SKILL_FILES[0].1.replace("\r\n", "\n");
+        let line = |has: &str| skill.lines().find(|l| l.contains(has)).unwrap_or_else(|| panic!("SKILL.md lacks {has:?}"));
+        let rule = line("Create a copy if missing");
+        for words in ["game written in Blood", "`package.blood`", "need no copy"] {
+            assert!(rule.contains(words), "no {words:?} beside the rule: {rule}");
+        }
+        let way = line("**Tested outside Studio: a game written in Blood**");
+        let code = skill.split("\n### 5. Code\n").nth(1).expect("a step 5").split("```sh").next().unwrap();
+        for text in [way, code] {
+            for words in ["`gate push`", "into the shared place", "`gate test`, commit, then \"Land\""] {
+                assert!(text.contains(words), "no {words:?} in: {text}");
+            }
+        }
+    }
+
+    /// Beside a `gate.test.command` plain `gate test` runs that command, so where the skill means
+    /// the Jest specs in Studio it names the tier, which is the same run in every project.
+    #[test]
+    fn skill_names_the_studio_run_of_jest_specs_by_its_tier() {
+        let skill = SKILL_FILES[0].1.replace("\r\n", "\n");
+        let jest = skill.split("\n**Jest specs**").nth(1).expect("a part on Jest specs").split("\n### 8. Land\n").next().unwrap();
+        let first = jest.split("```sh").next().unwrap();
+        assert!(first.contains("`gate.test.command`") && first.contains("`--tier studio`"), "{first}");
+        assert_eq!(jest.lines().find(|l| l.contains("plain `gate test`")), None, "that may be the project's own command");
     }
 
     #[test]

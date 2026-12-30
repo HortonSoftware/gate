@@ -6,6 +6,8 @@
 //! Rojo-format project file; `blood run -- build <name>` turns one into Luau in
 //! `games/<name>/.out`, which the project file maps. So `gate land` builds such a game without a
 //! `gate.land.build` line, and a push of one that isn't built says how to build it.
+//! `blood run -- test <name>` plays its tests outside Studio, and `gate test` runs that without a
+//! `gate.test.command` line.
 
 use std::path::{Path, PathBuf};
 
@@ -26,7 +28,29 @@ impl Game {
     pub fn build(&self) -> String {
         format!("blood run -- build {}", self.name)
     }
+
+    /// The shell command that plays its tests, run in `home`. One more argument picks those that
+    /// have it in their name; any further one is ignored.
+    pub fn test(&self) -> String {
+        format!("blood run -- test {}", self.name)
+    }
+
+    /// Why a Jest run of it is refused. `inside`: nobody asked for one by name, but this
+    /// `gate test` was started by the project's own test command (`testcommand::INSIDE`).
+    pub fn no_specs(&self, inside: bool) -> String {
+        if inside {
+            return format!("this gate test was started by the project's own test command ({} is set), where it means Jest specs, and a game written in Blood has none. Let that command run `{}` in {} instead", crate::testcommand::INSIDE, self.test(), self.home.display());
+        }
+        "a game written in Blood has no Jest specs, so --tier and --copy have nothing to run here. Its tests play outside Studio: run gate test without them".to_string()
+    }
 }
+
+/// What `gate workflow` tells whoever works on such a game: the words for "Test in a private copy",
+/// and a sentence for the end.
+pub const HANDOFF: (&str, &str) = (
+    "Test with gate test, which plays this game outside Studio and needs no copy",
+    " A private copy is required only for a push: make one for how the game looks and for its world.",
+);
 
 /// The game in `folder`: `<home>/games/<name>` with a `package.blood` that takes the framework's
 /// words (`Dep { name: "place" }`), below a `package.blood` that starts the command
@@ -71,12 +95,12 @@ pub fn no_build(project_folder: &Path, source: &str) -> Option<String> {
     Some(format!("nothing was built, and this game's Luau comes from its build (`{}`). {why}, then land again", game.build()))
 }
 
-/// Err: there is no `blood` on this process's PATH, and what to do.
-pub fn need_blood() -> Result<(), String> {
+/// Err: there is no `blood` on this process's PATH, and what to do; `or` is the way around it.
+pub fn need_blood(or: &str) -> Result<(), String> {
     if on_path(std::env::var_os("PATH")) {
         return Ok(());
     }
-    Err("this game is written in Blood, and there is no `blood` on the PATH here. Install it (https://github.com/anomalyco/blood; the README of Roblox Transfusion says what else a computer needs), open a new terminal and run this again, or name another build with --build".into())
+    Err(format!("this game is written in Blood, and there is no `blood` on the PATH here. Install it (https://github.com/anomalyco/blood; the README of Roblox Transfusion says what else a computer needs), open a new terminal and run this again, or {or}"))
 }
 
 fn on_path(path: Option<std::ffi::OsString>) -> bool {
@@ -124,7 +148,7 @@ mod tests {
         write(&d, "games/gym/package.blood", GAME);
         let gym = Game { home: d.clone(), name: "gym".into() };
         assert_eq!(game_in(&d.join("games/gym")), Some(gym.clone()));
-        assert_eq!(gym.build(), "blood run -- build gym");
+        assert_eq!((gym.build(), gym.test()), ("blood run -- build gym".into(), "blood run -- test gym".into()));
         // a repo that `begin` made
         write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
         write(&d, "games/lava_run2/package.blood", GAME);

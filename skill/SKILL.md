@@ -10,7 +10,7 @@ Run `gate workflow --json` in the intended worktree before starting and again be
 - **solo**. Work and test in a private copy. The author handles authorized integration and landing from `landBranch`.
 - **unset**. Follow project instructions. If delivery ownership is unclear, ask before merging or landing. Never infer solo from a quiet workspace.
 
-Use `landBranch` wherever this guide says `main`. Check `registeredCopies` against `gate copy list` for the right place and live connection. Use `gate push --copy <id>`. Create a copy if missing. An offline registration alone cannot establish that Studio is connected.
+Use `landBranch` wherever this guide says `main`. Check `registeredCopies` against `gate copy list` for the right place and live connection. Use `gate push --copy <id>`. Create a copy if missing, **but not to test a game written in Blood** (a `package.blood` beside its project file, in `games/<game>`): its tests play outside Studio and need no copy. Make one there only for how the game looks, sounds and feels, and for its world. An offline registration alone cannot establish that Studio is connected.
 
 One Team Create place, the **shared place**, is where everything merges. You don't work in it. You work in:
 
@@ -50,8 +50,10 @@ This is the only Roblox skill. A place without gate (no project file with `serve
 git worktree add ../<repo>-<card> -b <card> main
 cd ../<repo>-<card>
 rokit install                     # the project's tools (blink, rojo, ...) when it has a rokit.toml
-bun install && bun run build      # or the project's own build; a Luau project has none; a game in Blood: blood run -- build <game>
+bun install && bun run build      # or the project's own build; a Luau project has none; a game in Blood: blood run -- build <game>, only for a copy
 ```
+
+**Tested outside Studio: a game written in Blood** (a `package.blood` beside the project file, in `games/<game>`) **and any project whose file names a `gate.test.command`.** `gate test` needs no serve, no Studio and no copy there (see "Test"). For a game in Blood go from here straight to "Code": its tests play the game, and they build it themselves. **Without a copy don't `gate push`:** it would go into the shared place. Edit, `gate test`, commit, then "Land". Make a copy of it (steps 2 to 4) only for how it looks, sounds and feels, and for its world. Nothing has to be played in Studio before its land.
 
 Build before the copy's Studio starts: serve pushes the worktree's built project into the copy as soon as its plugin connects. Build tools come from rokit (`rokit install`), not from whatever happens to be on PATH: a build that says `'blink' is not recognized` (or `command not found`) is a missing tool, so run `rokit install` and build again.
 
@@ -87,7 +89,7 @@ Call `list_roblox_studios` and take the row whose `file` or `name` is your copy'
 
 ### 5. Code
 
-Edit in git, build, then:
+Edit in git, build, then push into your copy. **Without a copy don't `gate push`:** it would go into the shared place, past `main` and `gate land`. A game in Blood without one goes on like this: edit, `gate test`, commit, then "Land".
 
 ```sh
 gate push --json
@@ -125,6 +127,10 @@ Everything you do in the copy's Studio other than `gate push` is lost when it st
 
 ### 7. Test
 
+**Outside Studio** (a game written in Blood, or a `gate.test.command` in the project file): `gate test --json` in the project's folder runs the project's own command, `blood run -- test <game>` for Blood. Exit 0 all passed, 2 some failed, 1 it couldn't run (`error`). `gate test door --json` hands `door` on to it; in Blood that plays the tests with this text in their name. What the command prints is on stderr, and where it writes no report the counts are null: read them there. The first run of a game in Blood on a PC builds a compiler, a quarter of an hour: let it. `--tier` and `--copy` are for Jest specs, which a game in Blood doesn't have.
+
+**Jest specs**, the rest of this section, run in Studio. Where the project file names a `gate.test.command` too, `gate test` runs that and no spec, also with a path or `-t`: there add `--tier studio` to every `gate test` below that has no `--tier` or `--copy`.
+
 ```sh
 bun run test                                             # the templates define it as: bun run build && gate test
 bun run build && gate test --json                        # every spec, one JSON object
@@ -137,9 +143,9 @@ gate test src/server/ecs --tier engine --then-studio --json   # then the routed 
 
 Flags: `[paths...] [-t <regex>] [--project <file>] [--timeout 300] [--wait] [--copy [<id>]] [--json]`. Build first: it pushes what the build wrote. The default project is `test.project.json`, else `default.project.json`; it should map `rbxts_include` to the real `include` folder (gate patches RuntimeLib itself). One that maps it to `.jest-roblox/include` fails in a fresh worktree, since only the old jest-roblox prep made that folder: fix the mapping in your branch.
 
-**While you work, use `gate test --copy`** (paths go before it): it runs the build on disk inside your copy (pushed or not, deleted modules gone too), with no boot and no extra RAM. The copy must be up, not playing, and made with `--tests`; its edit mode is untouched, and gate never stops it. Your copy's world and Scripts run beside the specs, so whoever lands the work runs plain `gate test` once, on the commit that lands (see "Land"). If you hand in instead of landing, run only the specs your change touches. Exit 1 "loadstring is off in this copy": the copy was made without `--tests`. Use plain `gate test`, or make the copy again. Don't start Play or drive the copy until it is done.
+**While you work, use `gate test --copy`** (paths go before it): it runs the build on disk inside your copy (pushed or not, deleted modules gone too), with no boot and no extra RAM. The copy must be up, not playing, and made with `--tests`; its edit mode is untouched, and gate never stops it. Your copy's world and Scripts run beside the specs, so whoever lands the work runs `gate test --tier studio` once, on the commit that lands (see "Land"). If you hand in instead of landing, run only the specs your change touches. Exit 1 "loadstring is off in this copy": the copy was made without `--tests`. Use `gate test --tier studio`, or make the copy again. Don't start Play or drive the copy until it is done.
 
-**For the inner loop, `gate test <paths> --tier engine --json`** runs the specs in r-engine (a separate engine emulator; `gate engine status` says whether it is installed, `gate engine install` installs the pinned version: ask the person before the first install). No Studio, no serve, about 300 MB a worker and seconds per file, so use it while you iterate. **Exit 0 doesn't mean every file ran: read `complete` and `routed`** (or pass `--strict`, which makes routed files not run exit 1). `files[].routed.reasons` says why a file's r-engine results aren't trusted (unemulated APIs, long virtual time (`virtualTime`: physics, movement, waits), crashes, no tests, `studioOnly` globs in the project file's `gate.test`, a `// gate-test: studio-only (why)` line at the top of the spec). Every root is trusted. **An r-engine failure is never final** (`engineFail`; a crash or hang, `engineError`/`noResult`, too): most test failures pass in Studio (a crash or hang is more likely real, e.g. a loop you just added). Without a Studio run they still give exit 2 but are marked `unconfirmed` (`unconfirmed`, `[engine, unconfirmed]` in text): confirm with `--then-studio` before you fix anything, and never report one as a real failure unconfirmed. When routed files matter now, add `--then-studio` (one Studio test place for just those files; Studio's verdict decides). Its limits: virtual time (real-time waits pass), one DataModel per file (Studio shares one), no physics, no world folder content. **An engine pass never replaces a Studio run:** whoever lands still runs plain `gate test` first, and an engine pass is never what you hand in as tested (`tested` stays null).
+**For the inner loop, `gate test <paths> --tier engine --json`** runs the specs in r-engine (a separate engine emulator; `gate engine status` says whether it is installed, `gate engine install` installs the pinned version: ask the person before the first install). No Studio, no serve, about 300 MB a worker and seconds per file, so use it while you iterate. **Exit 0 doesn't mean every file ran: read `complete` and `routed`** (or pass `--strict`, which makes routed files not run exit 1). `files[].routed.reasons` says why a file's r-engine results aren't trusted (unemulated APIs, long virtual time (`virtualTime`: physics, movement, waits), crashes, no tests, `studioOnly` globs in the project file's `gate.test`, a `// gate-test: studio-only (why)` line at the top of the spec). Every root is trusted. **An r-engine failure is never final** (`engineFail`; a crash or hang, `engineError`/`noResult`, too): most test failures pass in Studio (a crash or hang is more likely real, e.g. a loop you just added). Without a Studio run they still give exit 2 but are marked `unconfirmed` (`unconfirmed`, `[engine, unconfirmed]` in text): confirm with `--then-studio` before you fix anything, and never report one as a real failure unconfirmed. When routed files matter now, add `--then-studio` (one Studio test place for just those files; Studio's verdict decides). Its limits: virtual time (real-time waits pass), one DataModel per file (Studio shares one), no physics, no world folder content. **An engine pass never replaces a Studio run:** whoever lands still runs `gate test --tier studio` first, and an engine pass is never what you hand in as tested (`tested` stays null).
 
 **Test Studios don't take a copy slot,** so run `gate test` with your copy up; never `gate studio down` your copy to make room for a test. A test Studio still needs RAM: if there isn't enough, `gate test` exits 1 ("not enough free RAM"); run it again with `--wait`, which waits (up to 10 minutes) for RAM instead of failing.
 
@@ -157,7 +163,7 @@ For solo integration or explicitly authorized local merges:
    ```sh
    git merge main
    ```
-   If a unit file conflicts (`CONFLICT ... world/units/<unit>.rbxm`), run `gate world merge <unit> --json` (see "Unit file conflicts"), then `git commit` to finish the merge. Then build, `gate push` (into the copy), `gate world push`, plain `gate test` (the one full run, on the commit that lands), and playtest whatever the merge touched.
+   If a unit file conflicts (`CONFLICT ... world/units/<unit>.rbxm`), run `gate world merge <unit> --json` (see "Unit file conflicts"), then `git commit` to finish the merge. Then build, `gate push` (into the copy), `gate world push`, plain `gate test` (the one full run, on the commit that lands), and playtest whatever the merge touched. A game in Blood without a copy needs only `gate test` here.
 2. Fast-forward `main` to your branch where `main` is checked out (the main worktree):
    ```sh
    git -C <main worktree> merge --ff-only <card>

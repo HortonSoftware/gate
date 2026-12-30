@@ -104,11 +104,12 @@ pub struct Tested {
     pub commit: String,
     /// The worktree had changes git doesn't have yet (so `commit` alone isn't what ran).
     pub dirty: bool,
-    /// Every spec passed.
+    /// Every spec passed (or the project's own test command did).
     pub passed: bool,
     /// ISO time the run ended.
     pub at: String,
-    /// `copy` (`gate test --copy`, in this copy) or `place` (a one-shot test place).
+    /// `copy` (`gate test --copy`, in this copy), `place` (a one-shot test place) or `command` (the
+    /// project's own test command, outside Studio).
     #[serde(rename = "in")]
     pub ran_in: String,
     /// Only some specs ran (`gate test <path>` or `-t`): `passed` says nothing about the rest.

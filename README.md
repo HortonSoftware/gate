@@ -127,7 +127,7 @@ gate copy new --id boxes-7      # from the worktree: downloads the latest Team C
 gate studio up boxes-7 --wait   # its Studio, on a hidden desktop, held by gate serve
 gate copy list                  # wait for state "up"
 gate push                       # from this worktree, goes into the copy
-gate test                       # Jest specs in a fresh hidden test place (replaces jest-roblox)
+gate test                       # Jest specs in a fresh hidden test place (replaces jest-roblox), or the project's own tests outside Studio
 gate test --copy                # the same in your running copy (make it with gate copy new --tests)
 gate studio down boxes-7        # when you stop for a while
 gate copy rm boxes-7            # when the work is done
@@ -137,12 +137,13 @@ gate copy rm boxes-7            # when the work is done
 - Studio MCP lists the copy's Studio as `gate-<id>.rbxl`, so an agent can drive it.
 - From a worktree with a copy, `gate push` always goes into the copy. `--shared` pushes into the shared place instead, with a warning.
 - `gate test` builds nothing: build first (`bun run build && gate test`). It needs `gate serve` but not the place, a copy or a sign-in.
+- **Tests that don't need Studio:** name the command that runs them in the project file, `"gate": {"test": {"command": "lune run tests"}}`, and `gate test` runs that instead, without a Studio, `gate serve` or a copy. `gate test door` hands `door` on to it. A game written in Blood needs no such line: `gate test` plays its tests with `blood run -- test <game>`. `gate test --tier studio` or `--copy` still runs a project's Jest specs. The rules, and how a command reports each test by name: [docs/agents.md](docs/agents.md) ("A test command of the project's own").
 - Never publish a copy or save it over the real place.
 - On Windows copies and test Studios are muted, so their games never play into your speakers. They start from gate's own Studio folder (`~/.gate/studio-win`, links to your installed Studio's files), and only that folder's Studios are muted: Windows remembers the mute per program path, so your own Studio is never muted by it. Windows may ask once to let that path through the firewall. `gate studio up <id> --sound` (or `gate test --sound`) starts one from your normal Studio folder, unmuted, when you want to hear it. gate never does that by itself: a start it can't mute fails and says why. `gate copy list` and `gate doctor` show each copy's sound. On a Mac copies aren't muted yet.
 
 ### Fast tests without Studio (r-engine)
 
-`gate test --tier engine` runs the specs in [r-engine](https://github.com/Anime-Vanguards/r-engine), a local Roblox engine emulator, instead of a Studio: no Studio, no `gate serve`, about 300 MB a worker and a few seconds per spec file. It is for the inner loop; **plain `gate test` in Studio stays the check before landing.**
+`gate test --tier engine` runs the specs in [r-engine](https://github.com/Anime-Vanguards/r-engine), a local Roblox engine emulator, instead of a Studio: no Studio, no `gate serve`, about 300 MB a worker and a few seconds per spec file. It is for the inner loop; **for Jest specs `gate test --tier studio` stays the check before landing.**
 
 ```sh
 gate engine install                       # once: the pinned r-engine 0.32.0, SHA-256 checked, into ~/.gate/engine
@@ -171,6 +172,7 @@ Set `workflow` inside the project file's existing `gate` object and commit it so
 
 - **team** requires a private copy. Submit a pull request against the integration branch and hand off the tests. After review, only the designated integrator should run `gate land --integration-owner`. The flag acknowledges responsibility. Gate does not authenticate the owner or verify GitHub reviews. Use branch protection to enforce reviews.
 - **solo** requires a private copy and lets the author integrate and land tested work.
+- **A game written in Blood** is tested outside Studio, so in both modes its tests need no copy, and `handoff` says so. A push still goes only into a copy.
 - Both modes pin `landBranch` to `main` unless another branch is configured. Setting `requireCopy` to false with either mode is an error.
 - Omitting `workflow` reports `unset` and keeps existing behavior. Follow repository instructions and confirm ownership when unclear.
 

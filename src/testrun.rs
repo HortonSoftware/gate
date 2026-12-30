@@ -95,7 +95,7 @@ pub fn roots(d: &Desired) -> Result<Vec<Vec<String>>, String> {
     out.dedup();
     if out.is_empty() {
         return Err(format!(
-            "{} has no spec modules (ModuleScripts named *.spec or *.test, outside node_modules), so there is nothing to test. Build first (the specs are compiled into the project's out folder)",
+            "{} has no spec modules (ModuleScripts named *.spec or *.test, outside node_modules), so there is nothing to test. Build first (the specs are compiled into the project's out folder). Tests that aren't Jest specs: name the command that runs them in the project file, \"gate\": {{\"test\": {{\"command\": \"..\"}}}}, and gate test runs that, outside Studio",
             d.name
         ));
     }
@@ -537,14 +537,19 @@ pub fn head_of(project: &Path) -> Option<(String, bool)> {
 /// the record says so and never takes a whole run's place for the same commit. Returns what `gate test --json` shows as `tested`;
 /// None when nothing is recorded (no specs ran, or not in git).
 pub fn record_tested(copies: &Copies, project: &Path, copy: Option<&str>, head: Option<(String, bool)>, partial: bool, run: &Value) -> Option<Value> {
-    let code = exit_code(run);
+    record_run(copies, project, copy, if copy.is_some() { "copy" } else { "place" }, head, partial, exit_code(run))
+}
+
+/// [`record_tested`] for a run that ended with `code` and ran `ran_in` (also a project's own test
+/// command, `testcommand`).
+pub fn record_run(copies: &Copies, project: &Path, copy: Option<&str>, ran_in: &str, head: Option<(String, bool)>, partial: bool, code: i32) -> Option<Value> {
     let (commit, dirty) = head.filter(|_| code != 1)?;
     let tested = crate::copies::Tested {
         commit: commit.clone(),
         dirty,
         passed: code == 0,
         at: crate::auth::iso(crate::auth::now()),
-        ran_in: if copy.is_some() { "copy" } else { "place" }.into(),
+        ran_in: ran_in.into(),
         partial,
     };
     let ids = match copy {

@@ -7,7 +7,7 @@ This guide takes a new Roblox game from nothing to agents building it through ga
 ## How a gate game works
 
 - **The shared place** is one Team Create place on Roblox. People open it in Studio and build there. Agents don't work in it.
-- **The repo** holds the game's code (roblox-ts or Luau) and, if you want, its models and buildings ("world units"). `main` is what the game should be.
+- **The repo** holds the game's code (roblox-ts, Luau or Blood) and, if you want, its models and buildings ("world units"). `main` is what the game should be.
 - **`gate serve`** runs on one computer, the one whose Studio has the shared place open. Every Studio's Gate plugin talks to it.
 - **Each agent** works in its own git worktree and its own **copy**: a hidden Studio running a local file of the place. It pushes and playtests there, and nobody else sees it.
 - **`gate land`** builds `main` and delivers it into the shared place, merged with what people changed live. If both changed the same thing, it refuses and writes nothing.
@@ -55,6 +55,21 @@ Use `bun` instead of `npm` if you prefer. `npm run build` must compile the game 
 ### Luau
 
 A plain Luau repo works too (`git init -b main`): put the scripts under `src/` and skip the build. `gate push` and `gate land` deliver `.luau` files as Rojo would. `gate test` needs Jest in the project ("Testing" in [agents.md](agents.md)).
+
+### Blood
+
+With [Roblox Transfusion](https://github.com/HortonSoftware/roblox-transfusion) a game is written in [Blood](https://github.com/anomalyco/blood) and turned into Luau. Its tests play the game outside Studio. Its README says what a computer needs first. Then, in a clone of it:
+
+```sh
+blood run -- begin ../harbour   # a new git repo beside it: the game is in games/harbour, the framework in lib
+cd ../harbour
+git add -A && git commit -m "A new game"
+git branch -M main           # gate lands only `main`
+blood run -- quick           # plays the tests, seconds after an edit
+blood run -- build           # the Luau, in games/harbour/.out
+```
+
+gate knows such a game by itself: `gate land` builds it, and nothing has to be set up for that. Run every gate command of this guide in `games/harbour`, where its project file is.
 
 ## 4. Write the project files
 
@@ -112,6 +127,8 @@ Without `@rbxts-js`, Jest can't load. Spec files are `*.spec.ts` (compiled to `*
 
 **Several places:** write one project file per place (`lobby.project.json`, `match.project.json`), each with only its own place id in `servePlaceIds`, and pass `--project <file>` to `gate land` and `gate copy new` (below).
 
+**Blood:** the project file is there already, `games/harbour/default.project.json`. Put your place id into its `servePlaceIds` and leave the rest. It needs no `test.project.json`.
+
 Commit the project files, with the code, on `main`.
 
 ## 5. Start gate serve (person's computer)
@@ -156,6 +173,20 @@ git -C <main worktree> merge --ff-only <task>      # main = the tested branch
 gate land                                          # main into the shared place
 gate copy rm <task>                                # when the task is done
 ```
+
+**Blood:** most tasks need no copy at all, since the tests play the game outside Studio:
+
+```sh
+git worktree add ../game-<task> -b <task> main
+cd ../game-<task>
+blood run -- quick "door"                          # after each edit: the tests with this word in their name
+blood run -- test                                  # before main: all of them, as the Luau that Roblox gets
+git merge main                                     # then test again
+git -C <main worktree> merge --ff-only <task>
+cd games/harbour && gate land                      # builds the game and delivers it
+```
+
+Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. Build first: `blood run -- build` at the top of the repo. Then in `games/harbour`: `gate copy new --id <task>` and `gate studio up <task> --wait`, and a `gate push` after each further build.
 
 `<task>` is 1-40 lowercase letters, digits and `-`, starting and ending with a letter or digit, and not starting with `test-` (gate keeps those for `gate test`).
 

@@ -40,6 +40,7 @@ pub mod studio_log;
 pub mod studios;
 pub mod testrun;
 pub mod trace;
+pub mod transfusion;
 pub mod upload;
 pub mod view;
 pub mod world;

@@ -7,7 +7,7 @@
   <img alt="Your editor to the Team Create place through gate, with Studio edits mirrored back to a studio/<place> branch" src="docs/hero-dark.gif">
 </picture>
 
-Your Roblox code in git, delivered into live Team Create places without overwriting anyone. People and agents keep editing the place together in Studio. gate writes your project in script by script, merges with edits made in Studio, and refuses real clashes. It reads Rojo-format project files, so roblox-ts and Luau projects work as they are. It replaces Rojo, and it is built for AI agents: each agent works in its own hidden copy of the place, and only `main` reaches the shared place, through `gate land`.
+Your Roblox code in git, delivered into live Team Create places without overwriting anyone. People and agents keep editing the place together in Studio. gate writes your project in script by script, merges with edits made in Studio, and refuses real clashes. It reads Rojo-format project files, so roblox-ts and Luau projects work as they are, and so do games written in Blood with [Roblox Transfusion](https://github.com/HortonSoftware/roblox-transfusion). It replaces Rojo, and it is built for AI agents: each agent works in its own hidden copy of the place, and only `main` reaches the shared place, through `gate land`.
 
 **Starting a new game?** Follow [docs/new-game.md](docs/new-game.md), from an empty place to agents landing code.
 
@@ -201,7 +201,7 @@ gate land --init                     # the first land of a place only (ask first
 gate land                            # every land after that
 ```
 
-`gate land` checks `main`'s tip out in `.gate/land-<placeId>`, builds it (`--build "<cmd>"`, else `gate.land.build` in the project file, else `package.json`'s `build` script, else nothing for Luau), and pushes it into the shared place. The place must be open in Studio with the plugin connected. Then it writes a record into the place (`ServerStorage.GateLanded_<repoId>`), so every PC sees what was landed.
+`gate land` checks `main`'s tip out in `.gate/land-<placeId>`, builds it (`--build "<cmd>"`, else `gate.land.build` in the project file, else `blood run -- build <game>` for a game written in Blood, else `package.json`'s `build` script, else nothing for Luau), and pushes it into the shared place. The place must be open in Studio with the plugin connected. Then it writes a record into the place (`ServerStorage.GateLanded_<repoId>`), so every PC sees what was landed.
 
 - **It refuses rather than overwrite.** A land is refused whole, before anything is written, when `main` doesn't contain the last land, or when it would overwrite a live edit. Exit code 2, and the message says what to do. `--dry-run` shows the plan and writes nothing.
 - **One land at a time.** Lands take a lease in the place, so two PCs never land at once.

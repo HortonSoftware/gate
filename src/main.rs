@@ -170,7 +170,8 @@ enum Cmd {
         #[arg(long)]
         integration_owner: bool,
         /// Build command, run in the project's folder in .gate/land-<placeId> ("" for none). Default: the
-        /// project file's gate.land.build, else package.json's build script, else none.
+        /// project file's gate.land.build, else (a game written in Blood) its repo's
+        /// `blood run -- build <game>`, else package.json's build script, else none.
         #[arg(long)]
         build: Option<String>,
         /// Check out, build and plan, but push nothing and leave the landed ref.
@@ -3287,6 +3288,11 @@ fn land(a: &LandArgs) {
         let build = gate::land::build_command(&in_land, a.build.as_deref(), &dir).unwrap_or_else(|e| finish_err(jm, 1, e));
         out["build"] = json!(build.command);
         out["buildFrom"] = json!(build.source);
+        if build.source == "package.blood" {
+            if let Err(e) = gate::transfusion::need_blood() {
+                land_end(jm, out, 1, Some(&e), started);
+            }
+        }
         if let Some(cmd) = &build.command {
             let b = Instant::now();
             eprintln!("building: {cmd}");
@@ -3294,6 +3300,8 @@ fn land(a: &LandArgs) {
                 land_end(jm, out, 1, Some(&e), started);
             }
             out["buildMs"] = json!(b.elapsed().as_millis() as u64);
+        } else if let Some(why) = gate::transfusion::no_build(in_land.parent().unwrap_or(&dir), build.source) {
+            land_end(jm, out, 1, Some(&why), started);
         }
         // a project with properties or data files while older gates may still push here
         if let Ok(d) = gate::project::load(&in_land) {

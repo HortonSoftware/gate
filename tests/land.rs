@@ -1005,6 +1005,78 @@ fn land_runs_the_build_and_a_failed_build_moves_nothing() {
     assert!(src(&r, "ReplicatedStorage.TS.B").is_none());
 }
 
+/// The PATH without any folder that holds a `blood`, after `first`.
+fn path_with(first: Option<&Path>) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let has_blood = |d: &PathBuf| ["blood", "blood.exe", "blood.cmd", "blood.bat"].iter().any(|f| d.join(f).is_file());
+    std::env::join_paths(first.map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path).filter(|d| !has_blood(d)))).unwrap()
+}
+
+#[test]
+fn a_game_in_blood_is_built_by_its_repos_own_command() {
+    // games/gym of a Roblox Transfusion repo, no gate.land.build anywhere; .out is not in git
+    let top = temp_dir();
+    let game = top.join("games").join("gym");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(top.join(".gitignore"), ".out/\n.gate/\n").unwrap();
+    std::fs::write(top.join("package.blood"), "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n").unwrap();
+    std::fs::write(game.join("package.blood"), "Package { name: \"gym\", deps: [Dep { name: \"place\" }] }\n").unwrap();
+    std::fs::write(game.join("game.luau"), "return 'built'\n").unwrap();
+    let project = json!({"name": "gym", "servePlaceIds": [3],
+        "tree": {"$className": "DataModel", "ReplicatedStorage": {"$className": "ReplicatedStorage", "Blood": {"$path": ".out/Blood"}}}});
+    std::fs::write(game.join("default.project.json"), project.to_string()).unwrap();
+    g(&top, &["init", "-q", "-b", "main"]);
+    set_test_config(&top, "false");
+    g(&top, &["add", "-A"]);
+    g(&top, &["commit", "-q", "-m", "a game"]);
+    let r = rig(game.clone());
+
+    // not built here: a push says what builds it
+    let (code, v, _) = gate_json(&r, &game, &["push"]);
+    assert_eq!(code, 1, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("run `blood run -- build gym`"), "{v}");
+
+    // no `blood` on this computer: said before anything runs, and nothing lands
+    let run = |path: std::ffi::OsString, more: &[&str]| {
+        let args = [&["land", "--init", "--json", "--port", &r.port], more].concat();
+        let out = gate_cmd_on(&r, &game, &args).env("PATH", path).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let v: Value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("{e}: {text} {}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code().unwrap_or(-1), v)
+    };
+    let (code, v) = run(path_with(None), &[]);
+    assert_eq!(code, 1, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("no `blood` on the PATH"), "{v}");
+    assert_eq!(v["state"], "failed");
+    // nor when the land is told to build nothing
+    let (code, v) = run(path_with(None), &["--build", ""]);
+    assert_eq!(code, 1, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("--build is empty"), "{v}");
+    assert!(landed(&top).is_none() && src(&r, "ReplicatedStorage.Blood").is_none());
+
+    // a stand-in for it: `blood run -- build gym` at the repo's top writes the game's .out
+    let bin = temp_dir();
+    std::fs::create_dir_all(&bin).unwrap();
+    if cfg!(windows) {
+        std::fs::write(bin.join("blood.cmd"), "@echo off\r\nif not \"%1 %2 %3\"==\"run -- build\" exit /b 9\r\nmkdir games\\%4\\.out\\Blood\r\ncopy /Y games\\%4\\game.luau games\\%4\\.out\\Blood\\init.luau >nul\r\n").unwrap();
+    } else {
+        let f = bin.join("blood");
+        std::fs::write(&f, "#!/bin/sh\n[ \"$1 $2 $3\" = \"run -- build\" ] || exit 9\nmkdir -p games/$4/.out/Blood && cp games/$4/game.luau games/$4/.out/Blood/init.luau\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let (code, v) = run(path_with(Some(&bin)), &[]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!((v["build"].as_str(), v["buildFrom"].as_str()), (Some("blood run -- build gym"), Some("package.blood")));
+    assert_eq!(src(&r, "ReplicatedStorage.Blood").as_deref(), Some("return 'built'\n"));
+    assert!(landed(&top).is_some());
+    let _ = std::fs::remove_dir_all(&bin);
+    let _ = std::fs::remove_dir_all(&top);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The shared landed record (world.md W1): two PCs, one place.
 

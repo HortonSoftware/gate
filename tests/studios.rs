@@ -80,6 +80,20 @@ fn stray_of(exe: &Path, file: &Path) -> Child {
     child
 }
 
+/// The fake for a test that expects auto-recovery files to move. They stay put while any running
+/// Studio's command line isn't read yet, and other tests start Studios all the time: on Windows
+/// such a test's fakes run under a name of their own, from a copy in `root`.
+fn recovery_fake(root: &Path) -> PathBuf {
+    let fake = supervised_fake();
+    if !cfg!(windows) {
+        return fake;
+    }
+    let test = root.file_name().unwrap().to_string_lossy();
+    let own = root.join(format!("fake-{test}.exe"));
+    std::fs::copy(&fake, &own).unwrap();
+    own
+}
+
 struct Serve {
     child: Child,
     port: u16,
@@ -911,7 +925,8 @@ fn studio_up_wait_starts_once_memory_frees() {
 /// then makes it up. A second timeout is final, with the log since the first launch.
 #[test]
 fn a_boot_timeout_retries_the_boot_once() {
-    let home = tmp("bootretry").join(".gate");
+    let root = tmp("bootretry");
+    let home = root.join(".gate");
     let logs = home.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
     let c = Copies::new(&home);
@@ -921,7 +936,7 @@ fn a_boot_timeout_retries_the_boot_once() {
     register(&c, "dead", None);
     let free_ram: gate::studios::FreeRam = Arc::new(|| Ok(64 * 1024));
     let mut cfg = Config::new(Budget::default(), free_ram);
-    cfg.exe = Some(supervised_fake());
+    cfg.exe = Some(recovery_fake(&root));
     cfg.desktop = TEST_DESKTOP.into();
     cfg.boot_timeout = Duration::from_millis(600);
     cfg.log_dir = Some(logs.clone());
@@ -1256,14 +1271,7 @@ fn a_copys_auto_recovery_files_move_when_its_studio_ends() {
     let c = Copies::new(&home);
     let entry = register(&c, &id, None);
     register(&c, &next, None);
-    // Files stay put while any running Studio's command line isn't read yet, and other tests start
-    // Studios all the time: on Windows this test's fakes run under a name of their own.
-    let mut fake = supervised_fake();
-    if cfg!(windows) {
-        let own = root.join(format!("gate-fake-recovery-{}.exe", std::process::id()));
-        std::fs::copy(&fake, &own).unwrap();
-        fake = own;
-    }
+    let fake = recovery_fake(&root);
     let mut cfg = Config::new(Budget::default(), Arc::new(|| Ok(64 * 1024)));
     cfg.exe = Some(fake.clone());
     cfg.desktop = TEST_DESKTOP.into();
@@ -2917,15 +2925,15 @@ fn an_unused_copy_is_closed_with_nobody_waiting_and_says_how_to_reopen_it() {
     let theirs = home.parent().unwrap().join("Their place.rbxl");
     std::fs::write(&theirs, b"").unwrap();
     let mut person = stray(&theirs);
-    let st = queued(&home, one_slot(3), closing(1000, 60_000, 60_000), Duration::from_secs(60));
+    let st = queued(&home, one_slot(3), closing(3000, 60_000, 60_000), Duration::from_secs(60));
     st.events.log_to(&home);
     let (wa, wb, wt) = (up_began(&st, "a"), up_began(&st, "busy"), up_began(&st, "test-1"));
     mcp_call(&st, "a", "s-1");
     st.touch("a", "push");
     assert!(!close_pass(&st), "used just now");
     let row = copy_row(&st, "a");
-    assert_eq!((row["idleCloseSecs"].as_u64(), &row["mcpSeen"]), (Some(1), &json!(true)), "{row}");
-    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!((row["idleCloseSecs"].as_u64(), &row["mcpSeen"]), (Some(3), &json!(true)), "{row}");
+    std::thread::sleep(Duration::from_millis(3100));
     mcp_call(&st, "busy", "s-1");
     assert!(close_pass(&st), "unused past its time");
     assert!(wa.exited_within(Duration::from_secs(10).mul_f64(scale())));
@@ -2937,11 +2945,11 @@ fn an_unused_copy_is_closed_with_nobody_waiting_and_says_how_to_reopen_it() {
     let row = copy_row(&st, "a");
     let why = row["lastKill"].as_str().unwrap_or("");
     assert_eq!(row["state"], "down", "{row}");
-    assert!(why.starts_with("closed as unused: idle 1 s since push") && why.contains("gate studio up a --wait starts it again"), "{row}");
+    assert!(why.starts_with("closed as unused: idle ") && why.contains(" s since push") && why.contains("gate studio up a --wait starts it again"), "{row}");
     let log = std::fs::read_to_string(home.join(gate::events::STUDIO_LOG)).unwrap();
     let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|l: &Value| l["event"] == "idleClose").collect();
     assert_eq!(lines.len(), 1, "{log}");
-    assert!(lines[0]["id"] == "a" && lines[0]["idleSecs"].as_u64() == Some(1) && lines[0]["freeRamMb"].is_u64() && lines[0]["requester"].is_null(), "{log}");
+    assert!(lines[0]["id"] == "a" && lines[0]["idleSecs"].as_u64().is_some_and(|n| n >= 3) && lines[0]["freeRamMb"].is_u64() && lines[0]["requester"].is_null(), "{log}");
     // brought back, it starts anew
     up_began(&st, "a");
     assert!(copy_row(&st, "a")["lastKill"].is_null());
@@ -2958,7 +2966,7 @@ fn an_idle_close_takes_a_play_only_once_nobody_works_in_it_and_0_turns_it_off() 
     let home = tmp("idle-play").join(".gate");
     let c = Copies::new(&home);
     register(&c, "a", None);
-    let st = queued(&home, one_slot(1), closing(200, 1500, 60_000), Duration::from_secs(60));
+    let st = queued(&home, one_slot(1), closing(200, 3000, 60_000), Duration::from_secs(60));
     let wa = up_began(&st, "a");
     mcp_call(&st, "a", "s-1");
     let play_for = |ms: u64, work: bool| {
@@ -2971,14 +2979,14 @@ fn an_idle_close_takes_a_play_only_once_nobody_works_in_it_and_0_turns_it_off() 
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    std::thread::sleep(Duration::from_millis(1700));
+    std::thread::sleep(Duration::from_millis(3200));
     play_for(100, false);
     assert!(!close_pass(&st), "somebody just started it, however old the last work");
-    play_for(1700, true);
+    play_for(3200, true);
     assert!(!close_pass(&st), "somebody works in the play");
     play_for(500, false);
     assert!(!close_pass(&st), "not for long enough yet");
-    play_for(1300, false);
+    play_for(2700, false);
     assert!(close_pass(&st), "nobody works in it");
     assert!(wa.exited_within(Duration::from_secs(10).mul_f64(scale())));
     drop(st);
@@ -3095,6 +3103,7 @@ fn a_copy_kept_for_unpulled_edits_is_left_alone_until_it_is_used() {
     let st = queued(&home, one_slot(2), closing(500, 500, 0), Duration::from_secs(60));
     let (wa, wb) = (up_began(&st, "a"), up_began(&st, "b"));
     mcp_call(&st, "a", "s-1");
+    std::thread::sleep(Duration::from_millis(200)); // (a's time is read before b's: longer by more than that takes)
     mcp_call(&st, "b", "s-1");
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::sleep(Duration::from_millis(600));

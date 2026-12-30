@@ -1574,11 +1574,12 @@ fn an_idle_close_leaves_a_play_somebody_starts_again_during_its_check() {
     let (wt, _) = world_worktree(&home);
     let c = Copies::new(&home.join(".gate"));
     register(&c, "a", Some(&wt), None);
-    let r = start(&home, None, true, |cfg| cfg.reclaim = idle_close_limits());
+    // the play started again must still be young when the check ends
+    let r = start(&home, None, true, |cfg| cfg.reclaim = gate::runner::ReclaimLimits { play_idle_ms: 6_000, idle_close_ms: 6_000, ..idle_close_limits() });
     let (p, s) = used_during(&r, &["a"], || {
         let s = held_session(&r, "a", &["world", "worldCheck", "stampAfter", "playRead"]);
         let p = WorldPlugin::run(&r.base, &s, live(world_fixture("s2_oursA.rbxm"), "fp-1", "", "fp-1"));
-        p.delay_ms.store(1_000, Ordering::SeqCst);
+        p.delay_ms.store(2_000, Ordering::SeqCst);
         wait_until("the first push", Duration::from_secs(20), || events(&r).iter().any(|t| t.contains("applied in copy:a")));
         p.plays.store(true, Ordering::SeqCst);
         play(&r, &s, true);
@@ -1739,7 +1740,8 @@ fn a_push_during_reclaims_world_check_keeps_the_copy_up() {
     register(&c, "w", None, None);
     let r = start(&home, None, true, |cfg| {
         cfg.budget.max_studios = 1;
-        cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 2_000, play_idle_ms: 60_000, world_quiet_ms: 0, ..Default::default() };
+        // well over the check's time, or the request during it is old when the check ends
+        cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 6_000, play_idle_ms: 60_000, world_quiet_ms: 0, ..Default::default() };
         cfg.queue_keep = Duration::from_secs(600);
     });
     let sa = held_session(&r, "a", &["world", "worldCheck", "stampAfter"]);
@@ -1747,7 +1749,7 @@ fn a_push_during_reclaims_world_check_keeps_the_copy_up() {
     let pa = WorldPlugin::run(&r.base, &sa, live(world_fixture("s2_oursA.rbxm"), "fp-1", "", "fp-1"));
     pa.delay_ms.store(1_500, Ordering::SeqCst);
     wait_until("the first push", Duration::from_secs(10), || events(&r).iter().any(|t| t.contains("applied in copy:a")));
-    std::thread::sleep(Duration::from_millis(2_300));
+    std::thread::sleep(Duration::from_millis(6_300));
     let waiter = wait_for_slot(&r, "w");
     // (bad base ids: refused before any job is queued, so nothing but the round fills the slot)
     wait_until("the round's check", Duration::from_secs(20), || {

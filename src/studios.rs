@@ -723,6 +723,9 @@ struct Held {
     touched_by: Option<String>,
     /// Last report that the copy is in a play session (from its plugin).
     play_seen: Option<Instant>,
+    /// When the play those reports speak of began. Starting one is use, unlike its going on:
+    /// reclaim and the idle close count a play from here when nobody worked in it since.
+    play_began: Option<Instant>,
     /// Other Studio processes in the job at the last watchdog pass (multiplayer test server
     /// and clients).
     test_processes: usize,
@@ -856,6 +859,10 @@ pub struct HandedOver {
     pub worked_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_secs: Option<u64>,
+    /// Since the play it was in began; None: it didn't play. (An older serve's file has none: a
+    /// play then counts from its first report to the next serve.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_secs: Option<u64>,
     /// The session that uses the copy, when it is known to report its Studio MCP calls
     /// ([`Inner::mcp_seen`]), so the next serve knows it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1242,6 +1249,7 @@ impl Studios {
                     idle_secs: Some(h.active.elapsed().as_secs()),
                     worked_secs: Some(h.worked.elapsed().as_secs()),
                     world_secs: h.world_seen.map(|t| t.elapsed().as_secs()),
+                    play_secs: h.play_seen.filter(|t| t.elapsed() < PLAYING_FRESH).and(h.play_began).map(|t| t.elapsed().as_secs()),
                     mcp_session: inner.used_by.get(id).filter(|s| inner.hook_sessions.contains(*s)).cloned(),
                 }),
                 Err(e) => failed.push((id.clone(), e)),
@@ -1354,7 +1362,10 @@ impl Studios {
                 started_at: SystemTime::now().checked_sub(up_for).unwrap_or_else(SystemTime::now),
                 active,
                 activity: Some("adopted"),
-                play_seen: None,
+                // a play that went on at the handover goes on (it ends at the plugin's word, or
+                // when no report comes)
+                play_seen: c.play_secs.map(|_| now),
+                play_began: c.play_secs.map(ago),
                 test_processes: 0,
                 state,
                 boot_ms: c.boot_ms,
@@ -2240,6 +2251,7 @@ impl Studios {
             active: now,
             activity: None,
             play_seen: None,
+            play_began: None,
             test_processes: 0,
             state: CopyState::Booting,
             boot_ms: None,
@@ -2708,6 +2720,7 @@ impl Studios {
         let now = Instant::now();
         if h.play_seen.is_none_or(|t| t.elapsed() >= PLAYING_FRESH) {
             h.left_open = None; // somebody started it: that is use, unlike its going on
+            h.play_began = Some(now);
         }
         h.active = now;
         h.activity = Some(from);
@@ -2805,6 +2818,11 @@ impl Studios {
     /// refresh` refuses it; `None` when it isn't held or isn't in use.
     pub fn in_use(&self, id: &str) -> Option<String> {
         self.inner().held.get(id).and_then(in_use)
+    }
+
+    /// Whether a multiplayer test runs in copy `id`'s Studio, as of the last count.
+    pub fn multiplayer(&self, id: &str) -> bool {
+        self.inner().held.get(id).is_some_and(|h| h.test_processes > 0)
     }
 
     /// How long ago copy `id`'s last play report came, while it still counts as playing. None:
@@ -3684,12 +3702,14 @@ impl Studios {
             return None;
         }
         let m = Measured::of(h.job.pid(), &h.job.memory().unwrap_or_default(), false);
+        let playing = h.play_seen.is_some_and(|t| t.elapsed() < PLAYING_FRESH);
+        let worked = h.play_began.filter(|_| playing).map_or(h.worked, |t| t.max(h.worked));
         Some(runner::Idle {
             id: id.to_string(),
             seq: h.seq,
             idle_ms: h.active.elapsed().as_millis() as u64,
-            worked_ms: h.worked.elapsed().as_millis() as u64,
-            playing: h.play_seen.is_some_and(|t| t.elapsed() < PLAYING_FRESH),
+            worked_ms: worked.elapsed().as_millis() as u64,
+            playing,
             test_processes: h.test_processes,
             world_ms: h.world_seen.map(|t| t.elapsed().as_millis() as u64),
             job_mb: m.job_mb,

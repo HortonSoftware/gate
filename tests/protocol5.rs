@@ -1241,6 +1241,8 @@ struct WorldPlugin {
     settled: Arc<AtomicUsize>,
     /// How long it takes to answer a check read (ms).
     delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Its copy plays: like the real plugin it then answers only reads that say `playRead`.
+    plays: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1250,6 +1252,8 @@ impl WorldPlugin {
         let live = Arc::new(Mutex::new(live));
         let (checks, settled) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let plays = Arc::new(AtomicBool::new(false));
+        let pl = plays.clone();
         let (base, session, st, lv, ck, sd, dl) = (base.to_string(), session.to_string(), stop.clone(), live.clone(), checks.clone(), settled.clone(), delay_ms.clone());
         let handle = std::thread::spawn(move || {
             while !st.load(Ordering::SeqCst) {
@@ -1268,6 +1272,9 @@ impl WorldPlugin {
                         .iter()
                         .map(|u| {
                             let unit = u["id"].as_str().unwrap();
+                            if pl.load(Ordering::SeqCst) && w["playRead"] != true {
+                                return json!({"unit": unit, "error": "playing: the copy is playing"});
+                            }
                             if l.fp.is_empty() {
                                 return json!({"unit": unit, "found": false, "why": format!("several instances are marked as unit {unit}")});
                             }
@@ -1289,7 +1296,7 @@ impl WorldPlugin {
                 post(&base, "/gate/applied", json!({"session": session, "job": job, "results": results}));
             }
         });
-        WorldPlugin { stop, live, checks, settled, delay_ms, handle: Some(handle) }
+        WorldPlugin { stop, live, checks, settled, delay_ms, plays, handle: Some(handle) }
     }
 }
 
@@ -1499,8 +1506,99 @@ fn an_idle_close_takes_the_unused_copy_and_none_gate_works_in() {
     drop(plugins);
 }
 
+/// Plays nobody works in, in a place with a world folder, none looked at before they began: the
+/// one with nothing unpulled is closed after its time while it plays; one whose Edit side holds
+/// edits nobody pulled goes on, and so does one whose plugin can't read during a play. A push and
+/// an MCP call come after the plugin's baseline, as in real use.
+#[test]
+#[cfg(any(windows, target_os = "macos"))] // starts hidden Studios
+fn an_idle_close_takes_an_abandoned_play_only_with_nothing_unpulled() {
+    let home = temp_home("idlecloseplay");
+    let (wt, _) = world_worktree(&home);
+    let c = Copies::new(&home.join(".gate"));
+    let ids = ["clean", "edited", "cant"];
+    for id in ids {
+        register(&c, id, Some(&wt), None);
+    }
+    let r = start(&home, None, true, |cfg| {
+        cfg.budget.max_studios = 9;
+        cfg.reclaim = idle_close_limits();
+    });
+    let world = ["world", "worldCheck", "stampAfter", "playRead"];
+    let (plugins, sessions) = used_during(&r, &ids, || {
+        // (its bytes aren't the file's: only the baseline says nothing is lost)
+        let lives = [live(world_fixture("s2_oursA.rbxm"), "fp-1", "", "fp-1"), live(world_fixture("s2_oursA.rbxm"), "fp-2", "", "fp-0"), live(world_fixture("s2_oursA.rbxm"), "fp-3", "", "fp-3")];
+        let sessions: Vec<String> = ids.iter().map(|id| held_session(&r, id, if *id == "cant" { &world[..3] } else { &world })).collect();
+        let plugins: Vec<WorldPlugin> = sessions.iter().zip(lives).map(|(s, l)| WorldPlugin::run(&r.base, s, l)).collect();
+        wait_until("the first pushes", Duration::from_secs(20), || {
+            let ev = events(&r);
+            ids.iter().all(|id| ev.iter().any(|t| t.contains(&format!("applied in copy:{id}"))))
+        });
+        for (p, s) in plugins.iter().zip(&sessions) {
+            p.plays.store(true, Ordering::SeqCst);
+            play(&r, s, true);
+        }
+        (plugins, sessions)
+    });
+    assert!(plugins.iter().all(|p| p.checks.load(Ordering::SeqCst) == 0), "nothing was checked before the plays began");
+    let row = |id: &str| copy_of(&get(&r.base, "/gate/copies"), id).clone();
+    wait_until("the clean play is closed, the others looked at", Duration::from_secs(20), || {
+        for (id, s) in ids.iter().zip(&sessions) {
+            if row(id)["state"] == "up" {
+                // (serve may close it between the two calls)
+                post(&r.base, "/gate/scripts", json!({"session": s, "scripts": [], "activity": {"playing": true, "edits": 0}}));
+            }
+        }
+        row("clean")["state"] == "down" && ["edited", "cant"].iter().all(|id| row(id)["leftOpen"].is_string())
+    });
+    assert!(row("clean")["lastKill"].as_str().unwrap().starts_with("closed as unused: "), "{}", row("clean"));
+    assert_eq!(plugins[0].checks.load(Ordering::SeqCst), 1, "read once, during the play");
+    for (id, why) in [("edited", "unpulled world: ruins"), ("cant", "world unknown: it is playing")] {
+        let v = row(id);
+        assert!(v["state"] == "up" && v["playing"] == true && v["leftOpen"].as_str().unwrap().starts_with(why), "{v}");
+    }
+    assert_eq!(plugins[1].settled.load(Ordering::SeqCst), 1, "the settled read runs during a play too");
+    assert_eq!(plugins[2].checks.load(Ordering::SeqCst), 0, "a plugin that can't isn't asked");
+    // the guard stands for everything else
+    let (code, v) = post(&r.base, "/gate/world", json!({"copy": "edited", "kind": "read", "units": []}));
+    assert_eq!((code, v["playing"].as_bool()), (409, Some(true)), "{v}");
+    drop(plugins);
+}
+
+/// Somebody stops the stale play and starts it again while serve reads the copy's world: found
+/// clean, but in use again, so it stays up.
+#[test]
+#[cfg(any(windows, target_os = "macos"))] // starts hidden Studios
+fn an_idle_close_leaves_a_play_somebody_starts_again_during_its_check() {
+    let home = temp_home("idlecloseback");
+    let (wt, _) = world_worktree(&home);
+    let c = Copies::new(&home.join(".gate"));
+    register(&c, "a", Some(&wt), None);
+    let r = start(&home, None, true, |cfg| cfg.reclaim = idle_close_limits());
+    let (p, s) = used_during(&r, &["a"], || {
+        let s = held_session(&r, "a", &["world", "worldCheck", "stampAfter", "playRead"]);
+        let p = WorldPlugin::run(&r.base, &s, live(world_fixture("s2_oursA.rbxm"), "fp-1", "", "fp-1"));
+        p.delay_ms.store(1_000, Ordering::SeqCst);
+        wait_until("the first push", Duration::from_secs(20), || events(&r).iter().any(|t| t.contains("applied in copy:a")));
+        p.plays.store(true, Ordering::SeqCst);
+        play(&r, &s, true);
+        (p, s)
+    });
+    wait_until("the check", Duration::from_secs(20), || {
+        play(&r, &s, true);
+        r.gate.lock().unwrap().copy_job("a").is_some()
+    });
+    play(&r, &s, false);
+    play(&r, &s, true);
+    wait_until("the mark refuses", Duration::from_secs(20), || events(&r).iter().any(|t| t.contains("copy a is in use again")));
+    let l = get(&r.base, "/gate/copies");
+    assert_eq!(copy_of(&l, "a")["state"], "up", "{l}");
+    assert_eq!(p.checks.load(Ordering::SeqCst), 1);
+    drop(p);
+}
+
 /// Kept as well: a copy with world edits nobody pulled, one whose plugin can't say, and a play
-/// never found clean. Each is asked once, then left alone for minutes, and the list says why.
+/// whose plugin can't read meanwhile. Each is asked once, then left alone for minutes, and the list says why.
 #[test]
 #[cfg(any(windows, target_os = "macos"))] // starts hidden Studios
 fn an_idle_close_keeps_unpulled_world_edits_and_copies_that_cant_say() {

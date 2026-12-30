@@ -706,7 +706,8 @@ pub struct Idle {
     pub seq: u64,
     /// Milliseconds since the last sign of use (plays included).
     pub idle_ms: u64,
-    /// Since the last sign of work (pushes, world jobs, edits, MCP touches; not play reports).
+    /// Since the last sign of work (pushes, world jobs, edits, MCP touches; not play reports), or
+    /// since the play going on now began when that is later.
     pub worked_ms: u64,
     /// Its plugin reports a play now.
     pub playing: bool,
@@ -743,7 +744,7 @@ pub fn closable(cfg: &ReclaimLimits, c: &Idle) -> bool {
     idle_close_after(cfg, c.playing, c.mcp_seen).is_some_and(|ms| reclaimable(&ReclaimLimits { linger_ms: ms, play_idle_ms: ms, ..*cfg }, c))
 }
 
-/// How long `c` has gone unused, as both rules count it: a play by its last work.
+/// How long `c` has gone unused, as both rules count it: a play by its last work or its start.
 pub fn unused_ms(c: &Idle) -> u64 {
     if c.playing { c.worked_ms } else { c.idle_ms }
 }

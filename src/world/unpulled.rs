@@ -48,6 +48,11 @@ pub const CHECK_FEATURE: &str = "worldCheck";
 /// The plugin stamps a pulled unit only once the CLI says the files are written (`stampAfter`).
 pub const STAMP_AFTER_FEATURE: &str = "stampAfter";
 
+/// The plugin answers the check's reads (`playRead: true`) while its copy plays. Play and tests
+/// run in DataModels of their own, so the Edit one these read stands still meanwhile; a Run that
+/// simulates in the Edit DataModel itself is still refused.
+pub const PLAY_READ_FEATURE: &str = "playRead";
+
 /// What a copy's worktree declares: the units and boxes to read.
 pub struct Plan {
     pub world: World,

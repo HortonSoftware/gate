@@ -2749,9 +2749,9 @@ fn reclaim_never_takes_a_playing_copy_until_the_play_is_stale() {
     let wa = up_began(&st, "a");
     let cw = waiter(&st, "c", "agent-c");
     until("c waits", || queue_ids(&st) == ["c"]);
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(1700)); // the last work is older than the play limit
     assert!(st.playing("a", gate::studios::PLAY_FROM_TEST_SERVER));
-    assert!(!reclaim_pass(&st), "a fresh play is in use");
+    assert!(!reclaim_pass(&st), "a play somebody just started is in use, however old the last work");
     assert!(!wa.exited_within(Duration::from_millis(100)));
     // the play goes on, nobody works in it: past the play limit it counts idle
     let t = Instant::now();
@@ -2971,6 +2971,9 @@ fn an_idle_close_takes_a_play_only_once_nobody_works_in_it_and_0_turns_it_off() 
             std::thread::sleep(Duration::from_millis(100));
         }
     };
+    std::thread::sleep(Duration::from_millis(1700));
+    play_for(100, false);
+    assert!(!close_pass(&st), "somebody just started it, however old the last work");
     play_for(1700, true);
     assert!(!close_pass(&st), "somebody works in the play");
     play_for(500, false);
@@ -3127,18 +3130,21 @@ fn a_handover_keeps_reclaims_clocks_and_an_older_file_counts_as_edited() {
     let first = queued(&home, one_slot(1), limits(200, 60_000, 60_000), Duration::from_secs(60));
     let wa = up_began(&first, "a");
     first.touch("a", "edit");
+    assert!(first.playing("a", gate::studios::PLAY_FROM_TEST_SERVER));
+    std::thread::sleep(Duration::from_millis(2100));
     assert_eq!(first.hand_over().unwrap()["handedOver"], json!(["a"]));
     let file = gate::studios::handover_file(&home);
     let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let a = &written["copies"][0];
     assert!(a["workedSecs"].is_u64() && a["worldSecs"].is_u64() && a["idleSecs"].is_u64(), "{a}");
+    assert!(a["playSecs"].as_u64().is_some_and(|n| n >= 2), "{a}");
     drop(first);
     // as written, then as an older serve writes it: no clocks (from the last handover's file,
     // whose job handle is the one in the Studio now)
     for older in [false, true] {
         let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         if older {
-            for k in ["workedSecs", "worldSecs", "idleSecs"] {
+            for k in ["workedSecs", "worldSecs", "idleSecs", "playSecs"] {
                 doc["copies"][0].as_object_mut().unwrap().remove(k);
             }
         }
@@ -3146,6 +3152,9 @@ fn a_handover_keeps_reclaims_clocks_and_an_older_file_counts_as_edited() {
         let st = queued(&home, one_slot(1), limits(200, 60_000, 60_000), Duration::from_secs(60));
         let adopted = st.adopt_handover();
         assert_eq!(adopted[0]["adopted"], true, "{adopted:?}");
+        // a play that goes on isn't one somebody just started
+        assert_eq!(copy_row(&st, "a")["playing"], !older);
+        assert!(st.playing("a", gate::studios::PLAY_FROM_TEST_SERVER));
         let cw = waiter(&st, "c", "agent-c");
         until("c waits", || queue_ids(&st) == ["c"]);
         std::thread::sleep(Duration::from_millis(600));
@@ -3155,6 +3164,7 @@ fn a_handover_keeps_reclaims_clocks_and_an_older_file_counts_as_edited() {
         assert_eq!(st.hand_over().unwrap()["handedOver"], json!(["a"]));
         let next: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert!(next["copies"][0]["worldSecs"].is_u64(), "{next}");
+        assert!(older || next["copies"][0]["playSecs"].as_u64() >= a["playSecs"].as_u64(), "the play's clock goes on: {next}");
         drop(st);
         let _ = cw.join();
     }

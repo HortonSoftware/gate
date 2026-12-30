@@ -7,12 +7,16 @@
 //! `games/<name>/.out`, which the project file maps. So `gate land` builds such a game without a
 //! `gate.land.build` line, and a push of one that isn't built says how to build it.
 //! `blood run -- test <name>` plays its tests outside Studio, and `gate test` runs that without a
-//! `gate.test.command` line.
+//! `gate.test.command` line. The build also leaves maps, from the lines of that Luau back to the
+//! lines of Blood they were written in: an edit made in Studio is named by the line somebody has to
+//! change.
 
 use std::path::{Path, PathBuf};
 
 /// Where a build of such a game writes, in the game's folder.
 const OUT: &str = ".out";
+/// The maps in there: `maps/Blood/game/mech.luau.map` belongs to `Blood/game/mech.luau`.
+const MAPS: &str = "maps";
 
 /// A game, and the folder its repo's command runs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +97,57 @@ pub fn no_build(project_folder: &Path, source: &str) -> Option<String> {
         _ => "the package.json beside the project file has no build script: take that file out, or give it one",
     };
     Some(format!("nothing was built, and this game's Luau comes from its build (`{}`). {why}, then land again", game.build()))
+}
+
+/// What a game's build left beside a file of Luau it made: the lines of Blood it was written in.
+#[derive(Debug)]
+pub struct Map {
+    game: String,
+    rows: String,
+}
+
+impl Map {
+    /// The map of the file `luau`. None: another project's file, or the build left no map.
+    pub fn of(luau: &Path) -> Option<Map> {
+        let out = luau.ancestors().find(|p| p.file_name().is_some_and(|n| n == OUT))?;
+        let game = game_in(out.parent()?)?.name;
+        let mut map = out.join(MAPS).join(luau.strip_prefix(out).ok()?).into_os_string();
+        map.push(".map");
+        Some(Map { game, rows: std::fs::read_to_string(map).ok()? })
+    }
+
+    /// Where line `line` (1-based) of the Luau was written: `games/gym/mech.blood:41` for one of
+    /// the game's own files, seen from the top of the repo. None: no file of the repo holds it.
+    pub fn at(&self, line: usize) -> Option<String> {
+        let (file, at) = blood_line(&self.rows, line)?;
+        Some(match file.strip_prefix("game/") {
+            Some(own) => format!("games/{}/{own}:{at}", self.game),
+            // the framework's (`place/`) or a tool's (`lib/<tool>/`): as the map names it
+            None => format!("{file}:{at}"),
+        })
+    }
+}
+
+/// The file and line a map gives for a line of Luau. A map has a row `LUAU BLOOD` (two line
+/// numbers) where another line of Blood begins, in the order of the Luau, under the `# <file>` it
+/// is in; a line of Luau belongs to the last row at or before it. None: it stands before the first
+/// row, or it comes from Blood's own library (`# std`).
+fn blood_line(map: &str, line: usize) -> Option<(&str, usize)> {
+    let mut file = "";
+    let mut found = None;
+    for row in map.lines() {
+        if let Some(name) = row.strip_prefix("# ") {
+            file = name.trim();
+            continue;
+        }
+        let mut numbers = row.split_whitespace().map_while(|n| n.parse::<usize>().ok());
+        let (Some(luau), Some(blood)) = (numbers.next(), numbers.next()) else { continue };
+        if luau > line {
+            break;
+        }
+        found = Some((file, blood));
+    }
+    found.filter(|(file, _)| !file.is_empty() && *file != "std")
 }
 
 /// Err: there is no `blood` on this process's PATH, and what to do; `or` is the way around it.
@@ -213,6 +268,47 @@ mod tests {
         // somebody keeps the output in git
         write(&harbour, ".out/Blood/init.luau", "");
         assert_eq!(no_build(&harbour, "flag"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_line_of_luau_leads_back_to_blood_by_the_builds_map() {
+        let map = "# game/mech.blood\n12 41\n14 43\n\n# std\n30 7\n# place/tree.blood\n40 5\n";
+        // before the first row; on a row; between two; the last row before a new file
+        assert_eq!(blood_line(map, 11), None);
+        assert_eq!(blood_line(map, 12), Some(("game/mech.blood", 41)));
+        assert_eq!(blood_line(map, 13), Some(("game/mech.blood", 41)));
+        assert_eq!(blood_line(map, 29), Some(("game/mech.blood", 43)));
+        // Blood's own library is no file of the repo; past the last row
+        assert_eq!(blood_line(map, 31), None);
+        assert_eq!(blood_line(map, 900), Some(("place/tree.blood", 5)));
+        // rows without a file, no rows, and what is no map at all
+        assert_eq!(blood_line("1 2\n", 1), None);
+        assert_eq!(blood_line("", 1), None);
+        assert_eq!(blood_line("{\"version\": 3}\n", 1), None);
+    }
+
+    #[test]
+    fn what_a_game_built_names_the_file_and_line_it_was_written_in() {
+        let d = scratch("written");
+        write(&d, "package.blood", "Package { name: \"harbour\", entry: \"start.main\", src: \"lib/start\" }\n");
+        write(&d, "games/gym/package.blood", GAME);
+        let mech = d.join("games/gym/.out/Blood/game/mech.luau");
+        // no map (a build before there were any) is no error
+        assert!(Map::of(&mech).is_none());
+        write(&d, "games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n12 41\n# game/parts/seat.blood\n20 3\n# place/tree.blood\n30 5\n# lib/words/lines.blood\n40 9\n");
+        let map = Map::of(&mech).unwrap();
+        let at = |line: usize| map.at(line);
+        assert_eq!(at(3), None);
+        // the game's own folder, seen from the top of the repo; the framework's and a tool's as they are
+        assert_eq!(at(13).as_deref(), Some("games/gym/mech.blood:41"));
+        assert_eq!(at(20).as_deref(), Some("games/gym/parts/seat.blood:3"));
+        assert_eq!(at(31).as_deref(), Some("place/tree.blood:5"));
+        assert_eq!(at(41).as_deref(), Some("lib/words/lines.blood:9"));
+        // another project's file, with a map or without
+        write(&d, "src/.out/maps/Blood/main.luau.map", "# game/main.blood\n1 1\n");
+        assert!(Map::of(&d.join("src/.out/Blood/main.luau")).is_none());
+        assert!(Map::of(&d.join("out/server/Main.server.luau")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

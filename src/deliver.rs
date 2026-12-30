@@ -9,6 +9,8 @@
 //! - live hash != stamp: someone did. Gate 3-way merges (base, Studio's text, the project's
 //!   text) and writes the merge, still stamped with the project's hash, so the next push merges
 //!   again and Studio's edit survives until it reaches the project. A clash refuses that script.
+//!   Where the project still holds the base there is nothing to write: the edit stays, and the
+//!   plan names it (`PlanOut::studio_edits`).
 //! - no stamp: gate didn't write it, so it's refused unless the push says `--adopt`.
 //!
 //! Each op also carries `expect`, the exact text gate saw. The plugin checks it right before
@@ -62,6 +64,7 @@ use crate::props::{self, Props};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -208,6 +211,9 @@ pub struct Conflict {
     /// 1-based line in Studio's text where the clash starts (for a side Studio deleted, the line
     /// that now follows the deletion).
     pub line: usize,
+    /// Where the project's side was written, as on a [`TextEdit`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub base: String,
     pub studio: String,
     /// The project's text (what git holds, built).
@@ -216,18 +222,56 @@ pub struct Conflict {
     pub trimmed: bool,
 }
 
-/// Clashes listed per refused script; the rest are counted in `more_conflicts`.
+/// Clashes listed per refused script; the rest are counted in `more_conflicts` (the edits of a
+/// [`StudioEdit`] likewise, in `more_edits`).
 pub const MAX_CONFLICTS: usize = 10;
-/// Lines kept of each side of a clash.
+/// Lines kept of each side of a clash or an edit.
 pub const MAX_SIDE_LINES: usize = 12;
-/// Characters kept of each line of a clash.
+/// Characters kept of each line of a clash or an edit.
 pub const MAX_LINE_CHARS: usize = 200;
+
+/// A script edited in Studio while the project's version is still the one gate wrote. The push
+/// leaves it alone and counts it in `unchanged`; it is named too, since Studio then holds
+/// something the project doesn't.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEdit {
+    pub path: String,
+    /// The project's file it comes from (relative to the project folder, `/`). None: no file of
+    /// the project holds it.
+    pub file: Option<String>,
+    /// Where the two texts differ, in order (at most `MAX_CONFLICTS`).
+    pub edits: Vec<TextEdit>,
+    /// Differences past `MAX_CONFLICTS`, not listed.
+    pub more_edits: usize,
+}
+
+/// One place where Studio's text differs from the project's. The sides are cut like a
+/// [`Conflict`]'s (`trimmed` says so).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEdit {
+    /// 1-based line in the project's text where it starts (where Studio only added lines, the
+    /// line that follows them).
+    pub line: usize,
+    /// Where that line was written, when a build made the project's file: `<file>:<line>` of a game
+    /// in Blood, the `.ts` file of a roblox-ts one (it keeps no lines).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub project: String,
+    pub studio: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trimmed: bool,
+}
 
 #[derive(Debug, Default, Serialize)]
 pub struct PlanOut {
     pub ops: Vec<Op>,
     pub refused: Vec<Refusal>,
     pub unchanged: usize,
+    /// The scripts among `unchanged` that somebody edited in Studio.
+    #[serde(rename = "studioEdits")]
+    pub studio_edits: Vec<StudioEdit>,
     pub merged: Vec<String>,
     /// Project files gate didn't deliver (relative to the project folder, `/`), and services
     /// whose `$properties` it didn't.
@@ -1080,27 +1124,156 @@ struct Hunk {
 impl Hunk {
     fn conflict(&self, line: usize) -> Conflict {
         let mut trimmed = false;
-        let mut side = |lines: &[String]| {
-            let mut t = String::new();
-            for (i, l) in lines.iter().enumerate() {
-                if i == MAX_SIDE_LINES {
-                    trimmed = true;
-                    break;
-                }
-                let body = l.strip_suffix('\n').unwrap_or(l);
-                if body.chars().count() > MAX_LINE_CHARS {
-                    trimmed = true;
-                    t.extend(body.chars().take(MAX_LINE_CHARS));
-                    t.push_str(&l[body.len()..]);
-                } else {
-                    t.push_str(l);
-                }
-            }
-            t
-        };
+        let mut side = |lines: &[String]| cut_side(lines, &mut trimmed);
         let (base, studio, git) = (side(&self.base), side(&self.studio), side(&self.project));
-        Conflict { line, base, studio, git, trimmed }
+        Conflict { line, source: None, base, studio, git, trimmed }
     }
+}
+
+/// The lines of one side of a clash or an edit as one text, at most `MAX_SIDE_LINES` of at most
+/// `MAX_LINE_CHARS` characters; `trimmed` is set when that left something out.
+fn cut_side<S: AsRef<str>>(lines: &[S], trimmed: &mut bool) -> String {
+    let mut t = String::new();
+    for (i, l) in lines.iter().map(AsRef::as_ref).enumerate() {
+        if i == MAX_SIDE_LINES {
+            *trimmed = true;
+            break;
+        }
+        let body = l.strip_suffix('\n').unwrap_or(l);
+        if body.chars().count() > MAX_LINE_CHARS {
+            *trimmed = true;
+            t.extend(body.chars().take(MAX_LINE_CHARS));
+            t.push_str(&l[body.len()..]);
+        } else {
+            t.push_str(l);
+        }
+    }
+    t
+}
+
+/// Most lines two texts may differ by for [`changed_runs`] to tell the places apart.
+const MAX_DIFF_LINES: usize = 500;
+
+/// Where the lines `a` and `b` differ, in order: the lines of `a` and the lines of `b` that stand
+/// in their place (either may be none). The common beginning and end are cut off and the rest is
+/// compared with Myers' algorithm, whose work grows with the number of differences and hardly
+/// with the length of the texts. Past `MAX_DIFF_LINES` differing lines the rest is one run.
+fn changed_runs(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..a.len() - end], &b[start..b.len() - end]);
+    let mut runs = vec![];
+    let (mut i, mut j) = (0, 0);
+    for (x, y) in common_lines(a, b).into_iter().chain([(a.len(), b.len())]) {
+        if x > i || y > j {
+            runs.push((start + i..start + x, start + j..start + y));
+        }
+        (i, j) = (x + 1, y + 1);
+    }
+    runs
+}
+
+/// The pairs of lines (one of `a`, one of `b`) that a shortest edit from `a` to `b` keeps, in
+/// order; none when it takes more than `MAX_DIFF_LINES` lines out and in.
+fn common_lines(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let max = (a.len() + b.len()).min(MAX_DIFF_LINES) as isize;
+    // furthest[k + max + 1]: how far into `a` an edit of so many lines gets on diagonal k = x - y
+    let at = |k: isize| (k + max + 1) as usize;
+    let mut furthest = vec![0isize; 2 * max as usize + 3];
+    // Down (a line of `b` more) or right (a line of `a` less), whichever got further
+    let down = |v: &[isize], d: isize, k: isize| k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]);
+    let mut steps: Vec<Vec<isize>> = vec![];
+    let found = (0..=max).find(|&d| {
+        steps.push(furthest.clone());
+        (-d..=d).step_by(2).any(|k| {
+            let mut x = if down(&furthest, d, k) { furthest[at(k + 1)] } else { furthest[at(k - 1)] + 1 };
+            while x < n && x - k < m && a[x as usize] == b[(x - k) as usize] {
+                x += 1;
+            }
+            furthest[at(k)] = x;
+            x >= n && x - k >= m
+        })
+    });
+    if found.is_none() {
+        return vec![];
+    }
+    // back from the end: the lines passed on a diagonal are the ones both texts have
+    let mut kept = vec![];
+    let (mut x, mut y) = (n, m);
+    for (d, v) in steps.iter().enumerate().rev() {
+        let (d, k) = (d as isize, x - y);
+        let before = if down(v, d, k) { k + 1 } else { k - 1 };
+        let (px, py) = (v[at(before)], v[at(before)] - before);
+        while x > px.max(0) && y > py.max(0) {
+            (x, y) = (x - 1, y - 1);
+            kept.push((x as usize, y as usize));
+        }
+        (x, y) = (px, py);
+    }
+    kept.reverse();
+    kept
+}
+
+/// Where Studio's text differs from the project's: the first `MAX_CONFLICTS` places, and how many
+/// more there are.
+fn text_edits(project: &str, studio: &str) -> (Vec<TextEdit>, usize) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (project.split_inclusive('\n').collect(), studio.split_inclusive('\n').collect());
+    let runs = changed_runs(&a, &b);
+    let more = runs.len().saturating_sub(MAX_CONFLICTS);
+    let edit = |(p, s): (Range<usize>, Range<usize>)| {
+        let (line, mut trimmed) = (p.start + 1, false);
+        let (project, studio) = (cut_side(&a[p], &mut trimmed), cut_side(&b[s], &mut trimmed));
+        TextEdit { line, source: None, project, studio, trimmed }
+    };
+    (runs.into_iter().take(MAX_CONFLICTS).map(edit).collect(), more)
+}
+
+/// Where a script comes from: the project's file and, when a build made that file, what it was
+/// made from.
+struct Origin<'a> {
+    file: Option<&'a Path>,
+    blood: Option<crate::transfusion::Map>,
+    ts: Option<String>,
+}
+
+impl<'a> Origin<'a> {
+    fn of(desired: &'a Desired, path: &[String]) -> Self {
+        // a script inside a `.model.json` has no file of its own: the one of the root above it
+        let file = (1..=path.len()).rev().find_map(|n| desired.insts.get(&path[..n])?.file.as_deref());
+        let blood = file.and_then(crate::transfusion::Map::of);
+        Origin { file, blood, ts: file.and_then(|f| crate::testrun::ts_source(&desired.root, f)) }
+    }
+
+    /// Where line `line` of the project's text was written.
+    fn source(&self, line: usize) -> Option<String> {
+        self.blood.as_ref().and_then(|m| m.at(line)).or_else(|| self.ts.clone())
+    }
+}
+
+/// The report's entry for the script at `path`: the project's text is `source`, Studio's `studio`.
+fn studio_edit(desired: &Desired, path: &[String], source: &str, studio: &str) -> StudioEdit {
+    let origin = Origin::of(desired, path);
+    let (mut edits, more_edits) = text_edits(source, studio);
+    for e in &mut edits {
+        e.source = origin.source(e.line);
+    }
+    StudioEdit { path: path.join("."), file: origin.file.map(|f| rel_to(&desired.root, f)), edits, more_edits }
+}
+
+/// Says on each clash of `c` where the project's side of it was written. A clash has Studio's
+/// line; the project's, which a map asks for, is the line of the same clash with the two sides
+/// swapped (`swapped`, run only when there is a map).
+fn name_sources(c: &mut MergeClash, origin: &Origin, swapped: impl FnOnce() -> Option<MergeClash>) {
+    let other = origin.blood.as_ref().and_then(|_| swapped()).filter(|o| o.conflicts.len() == c.conflicts.len());
+    for (i, k) in c.conflicts.iter_mut().enumerate() {
+        k.source = origin.source(other.as_ref().map_or(0, |o| o.conflicts[i].line));
+    }
+}
+
+/// `f` relative to the project folder `root`, with `/`.
+fn rel_to(root: &Path, f: &Path) -> String {
+    f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/")
 }
 
 /// The clashes in `git merge-file --diff3 --marker-size=MARKER` output, in order. git puts
@@ -1469,7 +1642,7 @@ pub fn plan(desired: &Desired, live: &Place, objects: &Objects, opts: PushOpts) 
 /// it ([`model_reads`]).
 pub fn plan_with(desired: &Desired, live: &Place, objects: &Objects, opts: PushOpts, prov: Option<&Provenance>, reads: &ModelReads) -> PlanOut {
     let mut out = PlanOut { model_reads: reads.len(), ..Default::default() };
-    let rel = |f: &Path| f.strip_prefix(&desired.root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+    let rel = |f: &Path| rel_to(&desired.root, f);
     let land = prov.map(|p| p.stamp.clone());
     let foreign = |l: &ScriptMsg| prov.and_then(|p| p.blocks(l)).map(|why| format!("{why}; landing would revert it"));
     // live scripts by path; prefer the stamped one when names repeat
@@ -1714,8 +1887,9 @@ pub fn plan_with(desired: &Desired, live: &Place, objects: &Objects, opts: PushO
                 if l.source == *source || opts.force {
                     puts.push(put(source.clone(), expect));
                 } else if *s == stamp {
-                    // the project didn't change; keep Studio's edit as it is
+                    // the project didn't change; keep Studio's edit as it is, and name it
                     out.unchanged += 1;
+                    out.studio_edits.push(studio_edit(desired, path, source, &l.source));
                 } else {
                     // Legacy bases were stored as the raw file, CRLF on Windows; Studio holds LF.
                     let base = objects
@@ -1729,12 +1903,15 @@ pub fn plan_with(desired: &Desired, live: &Place, objects: &Objects, opts: PushO
                                 out.merged.push(dotted);
                                 puts.push(put(m, expect));
                             }
-                            Err(c) => out.refused.push(Refusal {
-                                path: dotted,
-                                reason: format!("edited in Studio and in the project: {}", c.why),
-                                conflicts: c.conflicts,
-                                more_conflicts: c.more
-                            }),
+                            Err(mut c) => {
+                                name_sources(&mut c, &Origin::of(desired, path), || merge3_clashes(&objects.dir.join("tmp"), &base, source, &l.source).err());
+                                out.refused.push(Refusal {
+                                    path: dotted,
+                                    reason: format!("edited in Studio and in the project: {}", c.why),
+                                    conflicts: c.conflicts,
+                                    more_conflicts: c.more
+                                })
+                            }
                         },
                         None => out.refused.push(Refusal {
                             path: dotted,
@@ -3196,6 +3373,7 @@ mod tests {
             p.refused[0].conflicts,
             vec![Conflict {
                 line: 1,
+                source: None,
                 base: "local a = 1\n".into(),
                 studio: "local a = 10\n".into(),
                 git: "local a = 5\n".into(),
@@ -3207,11 +3385,173 @@ mod tests {
         let j = serde_json::to_value(&p.refused[0]).unwrap();
         assert_eq!(j["conflicts"][0]["studio"], "local a = 10\n", "{j}");
         assert!(j.get("moreConflicts").is_none() && j["conflicts"][0].get("trimmed").is_none(), "{j}");
-        // project unchanged: Studio's edit stays
-        let d = desired(&[("ReplicatedStorage.TS.A", "ModuleScript", Some(base))]);
+        // (what is merged or refused is said there)
+        assert!(p.studio_edits.is_empty());
+        // project unchanged: Studio's edit stays, and is named
+        let d = desired(&[("ReplicatedStorage.TS.A", "ModuleScript", Some(base)), ("ReplicatedStorage.TS.B", "ModuleScript", Some("b"))]);
+        let l = live(&[(1, "ReplicatedStorage.TS.A", "ModuleScript", studio, s), (2, "ReplicatedStorage.TS.B", "ModuleScript", "b", Some(hash("b")))]);
         let p = plan(&d, &l, &o, PushOpts::default());
         assert!(p.ops.is_empty() && p.refused.is_empty());
-        assert_eq!(p.unchanged, 1);
+        assert_eq!(p.unchanged, 2);
+        let edit = TextEdit { line: 1, source: None, project: "local a = 1\n".into(), studio: "local a = 10\n".into(), trimmed: false };
+        assert_eq!(p.studio_edits, vec![StudioEdit { path: "ReplicatedStorage.TS.A".into(), file: None, edits: vec![edit], more_edits: 0 }]);
+        // --force writes over it: nothing is left to name
+        let p = plan(&d, &l, &o, PushOpts { force: true, ..Default::default() });
+        assert_eq!(kinds(&p), ["put ReplicatedStorage.TS.A"]);
+        assert!(p.studio_edits.is_empty());
+    }
+
+    /// An edit that was brought into the source is in the project once the build writes Studio's
+    /// lines, letter for letter. Lines that differ in anything clash, and a land is refused whole,
+    /// until Studio holds them as the project does, or as gate wrote them.
+    #[test]
+    fn an_edit_brought_into_the_source_clashes_until_the_lines_are_the_same() {
+        let o = objects();
+        let (base, built) = ("local speed = 16\nreturn speed\n", "local speed = 24\nreturn speed\n");
+        let stamp = Some(o.put(base).unwrap());
+        let d = desired(&[("ReplicatedStorage.TS.A", "ModuleScript", Some(built))]);
+        let with = |studio: &str| plan(&d, &live(&[(1, "ReplicatedStorage.TS.A", "ModuleScript", studio, stamp.clone())]), &o, PushOpts::default());
+        for studio in ["local speed = 24 -- faster\nreturn speed\n", "local speed  = 24\nreturn speed\n"] {
+            let p = with(studio);
+            assert!(p.ops.is_empty() && p.refuses_land(), "{:?}", p.ops);
+            assert_eq!((p.refused[0].conflicts[0].base.as_str(), p.refused[0].conflicts[0].git.as_str()), ("local speed = 16\n", "local speed = 24\n"));
+        }
+        for studio in [built, base] {
+            let p = with(studio);
+            assert_eq!(kinds(&p), ["put ReplicatedStorage.TS.A"]);
+            assert!(p.refused.is_empty() && p.studio_edits.is_empty(), "{:?}", p.refused);
+        }
+    }
+
+    /// (line, the project's side, Studio's side) of each edit.
+    fn edits(project: &str, studio: &str) -> Vec<(usize, String, String)> {
+        text_edits(project, studio).0.into_iter().map(|e| (e.line, e.project, e.studio)).collect()
+    }
+
+    #[test]
+    fn edits_are_told_apart_and_carry_the_projects_lines() {
+        let e = |line: usize, project: &str, studio: &str| (line, project.to_string(), studio.to_string());
+        // changed, added and taken out; what is the same between them isn't shown
+        assert_eq!(
+            edits("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\nnew 1\nnew 2\ne\ng\n"),
+            [e(2, "b\n", "B\n"), e(5, "", "new 1\nnew 2\n"), e(6, "f\n", "")]
+        );
+        // before the first line and after the last, with a newline at the end and without
+        assert_eq!(edits("a\n", "top\na\n"), [e(1, "", "top\n")]);
+        assert_eq!(edits("a\n", "a\nlast"), [e(2, "", "last")]);
+        assert_eq!(edits("a\nb", "a\nb\n"), [e(2, "b", "b\n")]);
+        // everything, from nothing, and nothing at all
+        assert_eq!(edits("a\nb\n", ""), [e(1, "a\nb\n", "")]);
+        assert_eq!(edits("", "a\n"), [e(1, "", "a\n")]);
+        assert_eq!(edits("a\n", "a\n"), []);
+    }
+
+    /// Put in place, the runs make the one text out of the other, whatever the two are.
+    #[test]
+    fn runs_turn_the_projects_text_into_studios() {
+        let mut seed = 7u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n
+        };
+        for _ in 0..400 {
+            let mut text = || (0..next(12)).map(|_| ["x", "y", "z"][next(3) as usize]).collect::<Vec<_>>();
+            let (a, b) = (text(), text());
+            let (mut made, mut at) = (vec![], 0);
+            for (p, s) in changed_runs(&a, &b) {
+                assert!(!(p.is_empty() && s.is_empty()) && (at == 0 || p.start > at), "{a:?} {b:?}");
+                made.extend_from_slice(&a[at..p.start]);
+                made.extend_from_slice(&b[s]);
+                at = p.end;
+            }
+            made.extend_from_slice(&a[at..]);
+            assert_eq!(made, b, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn edits_are_bounded() {
+        // long sides and long lines are cut like a clash's
+        let long = "x".repeat(MAX_LINE_CHARS + 50);
+        let studio: String = (0..30).map(|i| format!("s{i} {long}\n")).collect();
+        let (e, more) = text_edits("a\nb\nc\n", &format!("a\n{studio}c\n"));
+        assert_eq!((e.len(), more, e[0].line, e[0].trimmed, e[0].project.as_str()), (1, 0, 2, true, "b\n"));
+        assert_eq!(e[0].studio.lines().count(), MAX_SIDE_LINES);
+        assert!(e[0].studio.lines().all(|l| l.chars().count() == MAX_LINE_CHARS));
+        // two edits far apart in a long script are two; more than are listed are counted
+        let lines = |edited: &dyn Fn(usize) -> bool, n: usize| (1..=n).map(|i| if edited(i) { format!("{i} by hand\n") } else { format!("{i}\n") }).collect::<String>();
+        let project = lines(&|_| false, 20_000);
+        assert_eq!(edits(&project, &lines(&|i| i == 3 || i == 19_990, 20_000)).iter().map(|e| e.0).collect::<Vec<_>>(), [3, 19_990]);
+        let (e, more) = text_edits(&project, &lines(&|i| i <= 60 && i % 2 == 0, 20_000));
+        assert_eq!((e.len(), more, e[1].line), (MAX_CONFLICTS, 30 - MAX_CONFLICTS, 4));
+        // a script that is another one by now is one edit, from its first changed line on
+        let (e, more) = text_edits(&project, &lines(&|i| i > 5 && i % 2 == 0, 20_000));
+        assert_eq!((e.len(), more, e[0].line, e[0].trimmed), (1, 0, 6, true));
+    }
+
+    /// The file a script comes from and, where a build made that file, what it was written in.
+    #[test]
+    fn an_edit_says_which_file_and_source_line_it_belongs_to() {
+        let d = scratch("sources");
+        let write = |file: &str, text: &str| {
+            let p = d.join(file);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        // the one entry of a plan for a project where Studio's text of `at` was changed
+        let one = |project: &str, at: &str| {
+            let desired = crate::project::load(&d.join(project)).unwrap();
+            let text = desired.insts[&v(at)].source.clone().unwrap();
+            let l = live(&[(1, at, &desired.insts[&v(at)].class, &format!("{text}-- by hand\n"), Some(hash(&text)))]);
+            let mut p = plan(&desired, &l, &objects(), PushOpts::default());
+            assert_eq!(p.studio_edits.len(), 1, "{at}");
+            let e = p.studio_edits.remove(0);
+            (e.path == at).then_some((e.file.unwrap(), e.edits[0].line, e.edits[0].source.clone())).unwrap()
+        };
+        let tree = |path: &str| serde_json::json!({"name": "t", "tree": {"$className": "DataModel", "ReplicatedStorage": {"Code": {"$path": path}}}}).to_string();
+        let code = "ReplicatedStorage.Code";
+
+        // plain Luau: the file is the source; a script inside a `.model.json` has that file
+        write("plain/default.project.json", &tree("src"));
+        write("plain/src/Main.server.luau", "print(1)\r\nprint(2)\r\n");
+        write("plain/src/Hud.model.json", r#"{"className": "Folder", "children": [{"name": "Run", "className": "ModuleScript", "properties": {"Source": "return 1\n"}}]}"#);
+        assert_eq!(one("plain/default.project.json", &format!("{code}.Main")), ("src/Main.server.luau".into(), 3, None));
+        assert_eq!(one("plain/default.project.json", &format!("{code}.Hud.Run")), ("src/Hud.model.json".into(), 2, None));
+
+        // roblox-ts: the .ts file it was compiled from, which knows no lines
+        write("ts/default.project.json", &tree("out"));
+        write("ts/tsconfig.json", "{}");
+        write("ts/src/Shop.ts", "");
+        write("ts/out/Shop.luau", "return nil\n");
+        assert_eq!(one("ts/default.project.json", &format!("{code}.Shop")), ("out/Shop.luau".into(), 2, Some("src/Shop.ts".into())));
+
+        // a game in Blood: the line by the map its build left, without one nothing
+        write("package.blood", "Package { name: \"harbour\", entry: \"start.main\" }\n");
+        write("games/gym/package.blood", "Package { name: \"gym\", deps: [Dep { name: \"place\" }] }\n");
+        write("games/gym/default.project.json", &tree(".out/Blood"));
+        write("games/gym/.out/Blood/game/mech.luau", "local a = 1\nreturn a\n");
+        let mech = format!("{code}.game.mech");
+        assert_eq!(one("games/gym/default.project.json", &mech), (".out/Blood/game/mech.luau".into(), 3, None));
+        write("games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n1 40\n2 41\n");
+        assert_eq!(one("games/gym/default.project.json", &mech), (".out/Blood/game/mech.luau".into(), 3, Some("games/gym/mech.blood:41".into())));
+
+        // the project's side of a clash likewise, whose line there isn't Studio's
+        let clashes = |project: &str, at: &str, base: &str, studio: &str| {
+            let o = objects();
+            let l = live(&[(1, at, "ModuleScript", studio, Some(o.put(base).unwrap()))]);
+            let p = plan(&crate::project::load(&d.join(project)).unwrap(), &l, &o, PushOpts::default());
+            p.refused[0].conflicts.iter().map(|k| (k.line, k.git.clone(), k.source.clone())).collect::<Vec<_>>()
+        };
+        write("games/gym/.out/Blood/game/mech.luau", "-- built\n-- again\nlocal z = 0\nlocal a = 1\nlocal b = 20\nlocal c = 3\nlocal d = 4\nlocal e = 50\nreturn a\n");
+        write("games/gym/.out/maps/Blood/game/mech.luau.map", "# game/mech.blood\n3 39\n5 41\n8 44\n");
+        let base = "local z = 0\nlocal a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4\nlocal e = 5\nreturn a\n";
+        let studio = "local z = 0\nlocal a = 1\nlocal b = 22\nlocal c = 3\n-- by hand\nlocal d = 4\nlocal e = 55\nreturn a\n";
+        assert_eq!(
+            clashes("games/gym/default.project.json", &mech, base, studio),
+            [(3, "local b = 20\n".into(), Some("games/gym/mech.blood:41".into())), (7, "local e = 50\n".into(), Some("games/gym/mech.blood:44".into()))]
+        );
+        assert_eq!(clashes("ts/default.project.json", &format!("{code}.Shop"), "return 1\n", "return 2\n"), [(1, "return nil\n".into(), Some("src/Shop.ts".into()))]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn clash(base: &str, studio: &str, project: &str) -> MergeClash {

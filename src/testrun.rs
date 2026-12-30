@@ -178,6 +178,11 @@ fn escape(s: &str) -> String {
 
 /// `a/b/../c` -> `a/c`, forward slashes, lowercase (Windows paths).
 fn norm(p: &Path) -> String {
+    tidy(p).to_lowercase()
+}
+
+/// [`norm`] with the letters as they are.
+fn tidy(p: &Path) -> String {
     let mut parts: Vec<String> = vec![];
     for c in p.components() {
         match c {
@@ -188,7 +193,7 @@ fn norm(p: &Path) -> String {
             other => parts.push(other.as_os_str().to_string_lossy().trim_end_matches(['\\', '/']).to_string()),
         }
     }
-    parts.join("/").replace('\\', "/").to_lowercase()
+    parts.join("/").replace('\\', "/")
 }
 
 fn strip_ext(s: &str) -> &str {
@@ -207,22 +212,8 @@ fn strip_ext(s: &str) -> &str {
 /// there: `places/game/src` and `places/common/src` go to `out/game/src` and `out/common/src`).
 fn ts_out(root: &Path, abs: &str) -> Option<String> {
     let (out_dir, root_dirs) = ts_layout(root)?;
-    let base = match root_dirs.len() {
-        0 => return None,
-        1 => root_dirs[0].clone(),
-        _ => {
-            let split: Vec<Vec<&str>> = root_dirs.iter().map(|r| r.split('/').collect()).collect();
-            let mut common = vec![];
-            for (i, seg) in split[0].iter().enumerate() {
-                if split.iter().all(|s| s.get(i) == Some(seg)) {
-                    common.push(*seg);
-                } else {
-                    break;
-                }
-            }
-            common.join("/")
-        }
-    };
+    let (out_dir, root_dirs) = (out_dir.to_lowercase(), root_dirs.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>());
+    let base = ts_base(&root_dirs)?;
     if !root_dirs.iter().any(|r| abs == r || abs.starts_with(&format!("{r}/"))) {
         return None;
     }
@@ -230,7 +221,41 @@ fn ts_out(root: &Path, abs: &str) -> Option<String> {
     Some(format!("{out_dir}{rest}"))
 }
 
-/// `(outDir, [rootDir or each of rootDirs])`, normalized like `norm`.
+/// [`ts_out`] the other way: the source of the project's file `built`, relative to the project
+/// folder `root`. That is the `.ts` or `.tsx` file it was compiled from (`index` where the output
+/// is `init`), or the file of the same name that was copied. None: `built` isn't in the `outDir` of a
+/// roblox-ts project, or its source isn't on disk.
+pub fn ts_source(root: &Path, built: &Path) -> Option<String> {
+    let (out_dir, root_dirs) = ts_layout(root)?;
+    let base = ts_base(&root_dirs)?;
+    let absolute = |p: &Path| std::path::absolute(p).map(|p| tidy(&p)).ok();
+    let abs = absolute(built)?;
+    if !abs.to_lowercase().starts_with(&format!("{}/", out_dir.to_lowercase())) {
+        return None;
+    }
+    let below: Vec<&str> = abs.split('/').skip(out_dir.split('/').count()).collect();
+    let (name, folders) = below.split_last()?;
+    let stem = strip_ext(name);
+    let index = stem.strip_prefix("init").filter(|r| r.is_empty() || r.starts_with('.')).map(|r| format!("index{r}"));
+    let names = [Some(stem), index.as_deref()].into_iter().flatten().flat_map(|s| [format!("{s}.ts"), format!("{s}.tsx")]);
+    let dir = [base.as_str()].iter().chain(folders).copied().collect::<Vec<_>>().join("/");
+    let source = names.chain([name.to_string()]).map(|n| format!("{dir}/{n}")).find(|f| Path::new(f).is_file())?;
+    // from the project folder; another root (`../common/src`) lies beside it
+    let from = absolute(root)?;
+    let (from, to): (Vec<&str>, Vec<&str>) = (from.split('/').collect(), source.split('/').collect());
+    let same = from.iter().zip(&to).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
+    Some(std::iter::repeat_n("..", from.len() - same).chain(to[same..].iter().copied()).collect::<Vec<_>>().join("/"))
+}
+
+/// The folder `outDir` stands for: the one `rootDir`, or the folder holding all of `rootDirs`.
+fn ts_base(root_dirs: &[String]) -> Option<String> {
+    let split: Vec<Vec<&str>> = root_dirs.iter().map(|r| r.split('/').collect()).collect();
+    let first = split.first()?;
+    let same = first.iter().enumerate().take_while(|(i, seg)| split.iter().all(|s| s.get(*i) == Some(*seg))).count();
+    Some(first[..same].join("/"))
+}
+
+/// `(outDir, [rootDir or each of rootDirs])`, absolute and tidied (`tidy`).
 fn ts_layout(root: &Path) -> Option<(String, Vec<String>)> {
     let first = ["tsconfig.build.json", "tsconfig.json"].iter().map(|f| root.join(f)).find(|f| f.is_file())?;
     let mut out_dir: Option<String> = None;
@@ -241,7 +266,7 @@ fn ts_layout(root: &Path) -> Option<(String, Vec<String>)> {
         // an `extends` gate can't read (a package's config): keep what was found so far
         let Some(v) = read_jsonc(&file) else { break };
         let opts = v.get("compilerOptions");
-        let at = |s: &str| norm(&std::path::absolute(dir.join(s)).unwrap_or(dir.join(s)));
+        let at = |s: &str| tidy(&std::path::absolute(dir.join(s)).unwrap_or(dir.join(s)));
         if out_dir.is_none() {
             out_dir = opts.and_then(|o| o.get("outDir")).and_then(|x| x.as_str()).map(at);
         }
@@ -263,7 +288,7 @@ fn ts_layout(root: &Path) -> Option<(String, Vec<String>)> {
             _ => break,
         }
     }
-    let root_n = norm(&std::path::absolute(root).unwrap_or(root.to_path_buf()));
+    let root_n = tidy(&std::path::absolute(root).unwrap_or(root.to_path_buf()));
     // roblox-ts's defaults: src -> out
     Some((out_dir.unwrap_or(format!("{root_n}/out")), root_dirs.unwrap_or(vec![format!("{root_n}/src")])))
 }
@@ -1504,6 +1529,44 @@ mod tests {
         assert!(e.contains("maps to no spec module") && e.contains("build/arena/src/shared/ecs/spin.spec.luau"), "{e}");
         // a regex is still a regex
         assert_eq!(filter(&d, &game, &["spin".into()]).unwrap().patterns, vec!["spin".to_string()]);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// The way back: what roblox-ts compiled (or copied) names its source, as it is written.
+    #[test]
+    fn a_compiled_file_leads_back_to_its_source() {
+        let repo = std::env::temp_dir().join(format!("gate-tsback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let write = |file: &str, text: &str| {
+            let p = repo.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        for f in ["src/server/Main.server.ts", "src/shared/index.ts", "src/shared/Hud/index.server.tsx", "src/shared/plain.luau", "src/shared/initial.ts"] {
+            write(&format!("one/{f}"), "");
+        }
+        // rootDir and outDir by default: src -> out
+        write("one/tsconfig.json", "{ // nothing here\n}");
+        let one = repo.join("one");
+        let of = |built: &str| ts_source(&one, &one.join(built));
+        assert_eq!(of("out/server/Main.server.luau").as_deref(), Some("src/server/Main.server.ts"));
+        assert_eq!(of("out/shared/init.luau").as_deref(), Some("src/shared/index.ts"));
+        assert_eq!(of("out/shared/Hud/init.server.luau").as_deref(), Some("src/shared/Hud/index.server.tsx"));
+        assert_eq!(of("out/shared/initial.luau").as_deref(), Some("src/shared/initial.ts"));
+        assert_eq!(of("out/shared/plain.luau").as_deref(), Some("src/shared/plain.luau"));
+        // its source is gone, or it is no output
+        assert_eq!(of("out/server/Old.luau"), None);
+        assert_eq!(of("include/RuntimeLib.lua"), None);
+        // several roots: each keeps its own path below the folder that holds them all
+        write("places/arena/tsconfig.json", r#"{"compilerOptions": {"outDir": "out", "rootDirs": ["src", "../common/src"]}}"#);
+        write("places/arena/src/shared/spin.ts", "");
+        write("places/common/src/shared/util.ts", "");
+        let arena = repo.join("places/arena");
+        assert_eq!(ts_source(&arena, &arena.join("out/arena/src/shared/spin.luau")).as_deref(), Some("src/shared/spin.ts"));
+        assert_eq!(ts_source(&arena, &arena.join("out/common/src/shared/util.luau")).as_deref(), Some("../common/src/shared/util.ts"));
+        // no roblox-ts project
+        write("luau/src/Main.luau", "");
+        assert_eq!(ts_source(&repo.join("luau"), &repo.join("luau/src/Main.luau")), None);
         let _ = std::fs::remove_dir_all(&repo);
     }
 

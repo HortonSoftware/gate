@@ -607,7 +607,7 @@ fn the_orphan_sweep_waits_for_a_sign_in() {
 fn a_reclaim_never_stops_a_studio_that_signs_in() {
     let mut rig = Rig::new("reclaim");
     rig.cfg.budget = Budget { max_studios: 1, launch_estimate_mb: 100, min_free_after_launch_mb: 0, watchdog_floor_mb: 0, hard_floor_mb: 0, ..Budget::default() };
-    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000 };
+    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000, ..Default::default() };
     rig.cfg.queue_keep = Duration::from_secs(600);
     // a Studio just up may still renew its sign-in (`may_sign_in`): long enough to be idle then
     rig.cfg.sign_in_settle = Duration::from_secs(3);
@@ -654,7 +654,7 @@ fn a_reclaim_never_stops_a_studio_that_signs_in() {
 /// and copy `c` waiting in line for the slot. Returns the Studios, `a`'s watch and the waiter.
 fn reclaim_rig(rig: &mut Rig) -> (Arc<Studios>, Watch, std::thread::JoinHandle<(u16, Value)>) {
     rig.cfg.budget = Budget { max_studios: 1, launch_estimate_mb: 100, min_free_after_launch_mb: 0, watchdog_floor_mb: 0, hard_floor_mb: 0, ..Budget::default() };
-    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000 };
+    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000, ..Default::default() };
     rig.cfg.queue_keep = Duration::from_secs(600);
     rig.cfg.watchdog_every = Duration::from_millis(300);
     let e = rig.copy("a", false);
@@ -700,6 +700,37 @@ fn a_reclaim_takes_an_idle_copy_whose_job_holds_a_helper() {
     assert!(w.exited_within(GONE));
     assert!(row(&st, "a")["lastKill"].as_str().unwrap_or("").starts_with("reclaimed for"), "{}", row(&st, "a"));
     assert_eq!(waiter.join().unwrap().0, 200);
+}
+
+/// Closing a copy nobody uses goes by the same rule: never while its log shows a sign-in, and it
+/// says why it left it. (Its helper process is why serve reads the log of a copy long up.)
+#[test]
+fn an_idle_close_never_stops_a_studio_that_signs_in() {
+    for signs in [true, false] {
+        let mut rig = Rig::new(if signs { "idle-close-busy" } else { "idle-close" });
+        rig.cfg.reclaim = gate::runner::ReclaimLimits { idle_close_ms: 100, play_idle_ms: 100, ..Default::default() };
+        let e = rig.copy("a", false);
+        let helper = rig.home.join("crash-handler.exe");
+        std::fs::write(format!("{}.fake-args", e.file.display()), format!("--helper\n{}\n", helper.display())).unwrap();
+        let st = Arc::new(rig.start());
+        let w = up(&st, "a");
+        assert!(st.copy_began("a"));
+        let t = Instant::now();
+        while !rig.home.join("crash-handler.exe.txt").exists() {
+            assert!(t.elapsed() < AT_ONCE, "the helper never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let log = signs.then(|| rig.log("a", "1", &[STARTING, LOGIN]));
+        std::thread::sleep(Duration::from_millis(900));
+        st.tick();
+        let ran = st.idle_close_round(Arc::new(gate::studios::NoGate)).map(|h| h.join().unwrap()).is_some();
+        assert_eq!(ran, !signs, "{}", st.events.json_since(0));
+        assert_eq!(w.exited_within(if signs { ALIVE } else { GONE }), !signs);
+        if let Some(log) = log {
+            assert!(row(&st, "a")["leftOpen"].as_str().unwrap().contains("signing in"), "{}", row(&st, "a"));
+            log.add(SIGNED_IN); // (serve's own end waits for it)
+        }
+    }
 }
 
 /// The Gate half of a reclaim round whose world check takes longer than a log look holds.
@@ -782,7 +813,7 @@ fn a_reclaim_leaves_a_studio_still_signing_in_at_the_cap() {
 fn no_reclaim_while_a_studio_is_being_stopped() {
     let mut rig = Rig::new("reclaim-stopping");
     rig.cfg.budget = Budget { max_studios: 2, launch_estimate_mb: 100, min_free_after_launch_mb: 0, watchdog_floor_mb: 0, hard_floor_mb: 0, ..Budget::default() };
-    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000 };
+    rig.cfg.reclaim = gate::runner::ReclaimLimits { linger_ms: 200, play_idle_ms: 60_000, world_quiet_ms: 60_000, ..Default::default() };
     rig.cfg.queue_keep = Duration::from_secs(600);
     rig.cfg.watchdog_every = Duration::from_millis(300);
     for id in ["a", "b", "c"] {

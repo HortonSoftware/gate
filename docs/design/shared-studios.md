@@ -438,6 +438,19 @@ The build keeps the default at 90 s, as asked. The README, skill and `docs/agent
   - **Not covered:** an edit made between the check and the stop (seconds; one the plugin reports or an MCP touch moves the clocks and `mark_reclaim` refuses); units and boxes declared after the copy's Studio started (no baseline: judged by file and stamp); a git reset of the world folder after a pull (the stamp says it was written); how long the baseline and the check reads take on a large world, and whether an unsettled and a settled serialization agree in real Studio, are untested live.
   - Tests: `world::unpulled::tests`, `tests/protocol5.rs` `reclaim_keeps_a_copy_with_unpulled_world_edits_until_they_are_pulled`, `reclaim_keeps_copies_that_cant_say_and_takes_one_without_a_world`, `reclaim_trusts_the_baseline_and_a_stamp_set_after_the_write`, `a_push_during_reclaims_world_check_keeps_the_copy_up`, `tests/world.rs` `a_pull_stamps_the_copy_only_after_the_files_are_written`, `tests/plugin_luau.rs` `plugin_world_check_reads_against_a_baseline_and_stamps_pulls_after_the_write`, `tests/sign_in_stops.rs` `a_reclaim_whose_world_check_is_slow_looks_at_the_logs_again`, `server::tests::copy_closed_refuses_a_playing_or_reclaiming_copy_and_lets_dry_runs_plan`.
 
+### Closing copies nobody uses
+
+Built 2026-12-30 (card horton#2356), fakes only. Until then an idle copy stayed open for as long as nobody waited: two playing copies held 8 to 9 GB each on DESKTOP-AI-STEPHEN with nobody in them.
+
+- **When.** Each watchdog pass runs `Studios::reclaim_round`; when that has nothing to do, `Studios::idle_close_round` looks for a copy past its time (`runner::closable`, pure). Both build a `Want` and go through one `round`: claim, world check, log look, `mark_reclaim`, `stop_marked_as(.., AtCap::Leave)`. There is no second way to stop a Studio.
+- **Times.** `idleCloseSecs` (600) without use. A play: `reclaimPlayIdleSecs` (900) or `idleCloseSecs`, the longer, since its last work, so a play is never closed sooner than a copy merely open. `reclaimWorldQuietSecs` holds as for a reclaim. `idleCloseSecs` 0 is off; 1 to 179 is refused, so that a Studio is past the sign-in of its own boot, on a Mac too, where serve reads no Studio log. It doesn't depend on `reclaimLingerSecs`.
+- **Studio MCP calls gate can't see.** They don't pass through serve and leave nothing in Studio's own log (12 logs looked at, no line names one), so an agent that only drives `execute_luau` looks idle unless its Claude Code runs the `gate touch --hook` hook. Serve therefore keeps, per copy, the session that last used it (`used_by`: up, push, world job, touch) and the sessions a hook touch came from (one that names a tool, `hook_sessions`). The normal time applies when the first is among the second; else six times it (`runner::UNSEEN_TIMES`: an hour). Not "never": a copy of a session that never used MCP would hold its memory all night. Not "this computer has the hook": a hook can belong to one project, and a harness may start sessions without the user's settings. What is left: an agent without the hook that does nothing but MCP calls for an hour loses its Studio, not its file or branch, and declared world edits still keep it open. A handover carries it (`HandedOver.mcp_session`).
+- **One copy a round,** longest unused first, so one that must stay open never keeps another open.
+- **Back-off.** A copy the round leaves running gets `Held.left_open` (why, and until when: 5 min, doubled each time, an hour at most) and isn't looked at before; use clears it, and so does a play that starts, not one that goes on. A quiet pass, or one where every idle copy is waiting out its back-off, takes no Gate lock and reads no log.
+- **Said.** `lastKill` `closed as unused: ...`; per copy `idleCloseSecs`, `mcpSeen`, `leftOpen`; `budget.idleCloseSecs`; events `idleClose` (with `idleSecs`) and `idleCloseSkipped` in the ring and `studio-log.jsonl`.
+- **Never:** a `gate test` place, or a Studio gate didn't start (only `Inner.held` is looked at).
+- Tests: `runner::tests::an_unused_copy_closes_after_its_time_with_nobody_waiting`, `studios::tests::reclaim_settings_load_from_budget_json_and_show_in_the_budget`, main's `the_copy_list_says_when_and_why_an_unused_copy_closes`, `tests/studios.rs` `an_unused_copy_is_closed_with_nobody_waiting_and_says_how_to_reopen_it`, `an_idle_close_*`, `a_copy_whose_mcp_calls_gate_cant_see_stays_open_longer`, `a_copy_kept_for_unpulled_edits_is_left_alone_until_it_is_used`, `tests/protocol5.rs` `an_idle_close_*`, `tests/sign_in_stops.rs` `an_idle_close_never_stops_a_studio_that_signs_in`.
+
 ### 5. Play guard
 
 `Studios::in_use` (a fresh play report, or a multiplayer test) already refuses refresh, `refresh --paths` and `gate test --copy`. It now also refuses pushes and every world job into a copy, the agent's own included. Dry runs still plan.
@@ -481,6 +494,8 @@ The file goes to `.1` once it reaches 16 MB.
 | `reclaim` | `reclaimed copy drive (idle 312 s since edit) for <label> waiting 18 s for a slot` |
 | `cancel` | `cancelled test test-812 for <label> after 63 s: the CLI went away` |
 | `noRoom` | `reclaim wouldn't make room for <label>: <numbers>` |
+| `idleClose` | `closed copy drive: unused for 612 s, nobody waiting` |
+| `idleCloseSkipped` | `closing unused copies left copy drive running: unpulled world: ruins` |
 | `playRefuse` | `refused push into copy gym for <label>: it is playing` |
 
 The play guard's refusals and every push or world job into a copy also name the requester in their events. This is the measurement spike 0 had to reconstruct: waits, refusals and reclaims, read straight from one file.
@@ -493,6 +508,7 @@ The play guard's refusals and every push or world job into a copy also name the 
 | New CLI → old serve | Old serve ignores `wait` and `requester` (every route reads its body as a `serde_json::Value` or by named keys; nothing uses `deny_unknown_fields`) and answers 409 at once. With no `queue` in the reply, the CLI sleeps 2 s as today. `gate touch` gets 404 and still exits 0 |
 | Old plugin | No `playGuard`; serve's three checks stay |
 | `budget.json` with `reclaim*` keys read by an older gate | Refused at serve start (`unknown budget field`). The README says to add them only once serve is this gate or newer |
+| `budget.json` with `idleCloseSecs` read by gate 1.14.0 or older | Refused the same way; the default needs no key |
 | Registry `madeBy` | Kept by older gates through `extra` |
 
 ### Docs to change

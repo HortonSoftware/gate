@@ -2545,7 +2545,7 @@ fn queued(home: &Path, budget: Budget, reclaim: gate::runner::ReclaimLimits, kee
 }
 
 fn limits(linger: u64, play_idle: u64, world_quiet: u64) -> gate::runner::ReclaimLimits {
-    gate::runner::ReclaimLimits { linger_ms: linger, play_idle_ms: play_idle, world_quiet_ms: world_quiet }
+    gate::runner::ReclaimLimits { linger_ms: linger, play_idle_ms: play_idle, world_quiet_ms: world_quiet, ..Default::default() }
 }
 
 /// One slot, the watchdog's floors off.
@@ -2862,6 +2862,239 @@ fn the_queue_and_reclaims_show_in_the_copy_list_and_the_studio_log() {
     let a = of("admit");
     assert!(a["id"] == "c" && a["waitedMs"].is_u64(), "{a}");
     assert!(lines.iter().all(|l| l["at"].is_string()), "{log}");
+    drop(st);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Closing copies nobody uses (design shared-studios.md, "Closing copies nobody uses")
+
+/// The limits of an idle close, reclaim itself off.
+fn closing(idle: u64, play_idle: u64, world_quiet: u64) -> gate::runner::ReclaimLimits {
+    gate::runner::ReclaimLimits { linger_ms: 0, play_idle_ms: play_idle, world_quiet_ms: world_quiet, idle_close_ms: idle }
+}
+
+/// A Studio MCP call into copy `id` as the hook reports it, by session `session`.
+fn mcp_call(st: &Studios, id: &str, session: &str) {
+    let (code, v) = st.touch_request(&json!({"copy": id, "tool": "mcp__Roblox_Studio__execute_luau", "requester": {"session": session}}));
+    assert_eq!((code, v["touched"][0].as_str()), (200, Some(id)), "{v}");
+}
+
+/// Runs one watchdog pass and one idle close round with `gate`, and waits for its stop.
+fn close_pass_as(st: &Arc<Studios>, gate: Arc<dyn gate::studios::ReclaimGate>) -> bool {
+    st.tick();
+    st.idle_close_round(gate).map(|h| h.join().unwrap()).is_some()
+}
+
+fn close_pass(st: &Arc<Studios>) -> bool {
+    close_pass_as(st, Arc::new(gate::studios::NoGate))
+}
+
+/// Nobody waits and memory is plenty: the copy unused for its time is closed, the list says why and
+/// how to get it back, and the log has its idle time. The copy in use, a `gate test` place and a
+/// Studio gate didn't start (the person's) live on.
+#[test]
+fn an_unused_copy_is_closed_with_nobody_waiting_and_says_how_to_reopen_it() {
+    let home = tmp("idle-close").join(".gate");
+    let c = Copies::new(&home);
+    for id in ["a", "busy", "test-1"] {
+        register(&c, id, None);
+    }
+    let theirs = home.parent().unwrap().join("Their place.rbxl");
+    std::fs::write(&theirs, b"").unwrap();
+    let mut person = stray(&theirs);
+    let st = queued(&home, one_slot(3), closing(1000, 60_000, 60_000), Duration::from_secs(60));
+    st.events.log_to(&home);
+    let (wa, wb, wt) = (up_began(&st, "a"), up_began(&st, "busy"), up_began(&st, "test-1"));
+    mcp_call(&st, "a", "s-1");
+    st.touch("a", "push");
+    assert!(!close_pass(&st), "used just now");
+    let row = copy_row(&st, "a");
+    assert_eq!((row["idleCloseSecs"].as_u64(), &row["mcpSeen"]), (Some(1), &json!(true)), "{row}");
+    std::thread::sleep(Duration::from_millis(1100));
+    mcp_call(&st, "busy", "s-1");
+    assert!(close_pass(&st), "unused past its time");
+    assert!(wa.exited_within(Duration::from_secs(10).mul_f64(scale())));
+    st.tick();
+    mcp_call(&st, "busy", "s-1");
+    assert!(!close_pass(&st));
+    assert!(!wb.exited_within(Duration::from_millis(100)) && !wt.exited_within(Duration::from_millis(100)), "a copy in use and a gate test place");
+    assert!(person.try_wait().unwrap().is_none(), "a Studio gate didn't start is never touched");
+    let row = copy_row(&st, "a");
+    let why = row["lastKill"].as_str().unwrap_or("");
+    assert_eq!(row["state"], "down", "{row}");
+    assert!(why.starts_with("closed as unused: idle 1 s since push") && why.contains("gate studio up a --wait starts it again"), "{row}");
+    let log = std::fs::read_to_string(home.join(gate::events::STUDIO_LOG)).unwrap();
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|l: &Value| l["event"] == "idleClose").collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0]["id"] == "a" && lines[0]["idleSecs"].as_u64() == Some(1) && lines[0]["freeRamMb"].is_u64() && lines[0]["requester"].is_null(), "{log}");
+    // brought back, it starts anew
+    up_began(&st, "a");
+    assert!(copy_row(&st, "a")["lastKill"].is_null());
+    let _ = person.kill();
+    let _ = person.wait();
+    drop(st);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A play is use while somebody works in it; one nobody works in is closed after the play's
+/// limit. `idle_close_ms` 0 closes nothing.
+#[test]
+fn an_idle_close_takes_a_play_only_once_nobody_works_in_it_and_0_turns_it_off() {
+    let home = tmp("idle-play").join(".gate");
+    let c = Copies::new(&home);
+    register(&c, "a", None);
+    let st = queued(&home, one_slot(1), closing(200, 1500, 60_000), Duration::from_secs(60));
+    let wa = up_began(&st, "a");
+    mcp_call(&st, "a", "s-1");
+    let play_for = |ms: u64, work: bool| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            assert!(st.playing("a", gate::studios::PLAY_FROM_TEST_SERVER));
+            if work {
+                mcp_call(&st, "a", "s-1");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    play_for(1700, true);
+    assert!(!close_pass(&st), "somebody works in the play");
+    play_for(500, false);
+    assert!(!close_pass(&st), "not for long enough yet");
+    play_for(1300, false);
+    assert!(close_pass(&st), "nobody works in it");
+    assert!(wa.exited_within(Duration::from_secs(10).mul_f64(scale())));
+    drop(st);
+    let st = queued(&home, one_slot(1), closing(0, 0, 0), Duration::from_secs(60));
+    let wa = up_began(&st, "a");
+    mcp_call(&st, "a", "s-1");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!close_pass(&st) && !wa.exited_within(Duration::from_millis(100)), "off");
+    assert!(copy_row(&st, "a")["idleCloseSecs"].is_null());
+    drop(st);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// Kept: a copy a multiplayer test runs in, and one with a world job or an edit in the quiet time.
+#[cfg(windows)]
+#[test]
+fn an_idle_close_keeps_a_multiplayer_test_and_recent_world_work_or_edits() {
+    let home = tmp("idle-keep").join(".gate");
+    let c = Copies::new(&home);
+    let m = register(&c, "multi", None);
+    register(&c, "world", None);
+    register(&c, "edit", None);
+    let gc_report = home.join("gc.txt");
+    std::fs::write(PathBuf::from(format!("{}.fake-args", m.file.display())), format!("--grandchild\n{}\n", gc_report.display())).unwrap();
+    let st = queued(&home, one_slot(3), closing(200, 200, 2500), Duration::from_secs(60));
+    let watches = ["multi", "world", "edit"].map(|id| up_began(&st, id));
+    until("the multiplayer test's Studio started", || gc_report.exists());
+    for id in ["multi", "world", "edit"] {
+        mcp_call(&st, id, "s-1");
+    }
+    st.touch("world", "world");
+    st.touch("edit", "edit");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!close_pass(&st) && !close_pass(&st));
+    assert!(watches.iter().all(|w| !w.exited_within(Duration::from_millis(50))));
+    assert_eq!(copy_row(&st, "multi")["testProcesses"].as_u64(), Some(1));
+    // the quiet time over, both go, one a round; the multiplayer test stays
+    until("both are closed", || {
+        close_pass(&st);
+        ["world", "edit"].iter().all(|id| copy_row(&st, id)["state"] == "down")
+    });
+    assert!(!watches[0].exited_within(Duration::from_millis(100)));
+    drop(st);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// gate sees Studio MCP calls only of sessions with the hook. A copy whose last user isn't one of
+/// them may be in use unseen, so it stays six times as long; a handover carries what is known.
+#[test]
+fn a_copy_whose_mcp_calls_gate_cant_see_stays_open_longer() {
+    let home = tmp("idle-blind").join(".gate");
+    let c = Copies::new(&home);
+    register(&c, "a", None);
+    std::fs::write(format!("{}.fake-args", c.file("a").display()), "--sleep-ms\n600000\n").unwrap();
+    let session = |s: &str| Some(gate::requester::Requester { session: Some(s.into()), ..Default::default() });
+    let st = queued(&home, one_slot(2), closing(1000, 1000, 0), Duration::from_secs(60));
+    let wa = up_began(&st, "a");
+    let seen = |st: &Studios| {
+        let row = copy_row(st, "a");
+        (row["mcpSeen"].as_bool().unwrap(), row["idleCloseSecs"].as_u64().unwrap())
+    };
+    assert_eq!(seen(&st), (false, 6), "nobody known");
+    // asked for again by a session: use, and still unseen
+    assert_eq!(st.up_as("a", false, false, session("s-1").as_ref()).1["alreadyUp"], true);
+    assert_eq!(copy_row(&st, "a")["lastActivity"], "studio up");
+    // a touch by hand (no tool) says nothing of the next MCP call
+    st.touch_request(&json!({"copy": "a", "requester": {"session": "s-1"}}));
+    assert_eq!(seen(&st), (false, 6));
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(!close_pass(&st), "an agent may be driving it unseen");
+    assert!(!wa.exited_within(Duration::from_millis(50)));
+    // the same session's hook reports a call, into no copy: now serve would see it
+    st.touch_request(&json!({"studioId": "elsewhere", "tool": "mcp__Roblox_Studio__list_roblox_studios", "requester": {"session": "s-1"}}));
+    assert_eq!(seen(&st), (true, 1));
+    // another session takes the copy over: unseen again, until its own hook speaks
+    st.used_by("a", session("s-2").as_ref());
+    assert_eq!(seen(&st), (false, 6));
+    mcp_call(&st, "a", "s-2");
+    assert_eq!(seen(&st), (true, 1));
+    assert_eq!(st.hand_over().unwrap()["handedOver"], json!(["a"]));
+    drop(st);
+    let st = queued(&home, one_slot(2), closing(1000, 1000, 0), Duration::from_secs(60));
+    assert_eq!(st.adopt_handover()[0]["adopted"], true);
+    assert_eq!(seen(&st), (true, 1), "the next serve knows");
+    until("closed after its time", || close_pass(&st));
+    assert!(wa.exited_within(Duration::from_secs(10).mul_f64(scale())));
+    drop(st);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// The Gate half of a round that finds world edits nobody pulled, and counts how often it is asked.
+struct Unpulled(Arc<std::sync::atomic::AtomicUsize>);
+
+impl gate::studios::ReclaimGate for Unpulled {
+    fn claim(&self, candidates: &[String], pick: &mut dyn FnMut(&[String]) -> Vec<String>) -> Vec<String> {
+        pick(candidates)
+    }
+    fn release(&self, _: &[String], _: &[String]) {}
+    fn world_check(&self, id: &str, _: Duration) -> gate::studios::WorldCheck {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        if id == "a" { gate::studios::WorldCheck::Unpulled(vec!["ruins".into()]) } else { gate::studios::WorldCheck::Clean }
+    }
+}
+
+/// A copy kept for its unpulled edits isn't asked again at each pass, doesn't keep the next copy
+/// open, and is looked at anew once somebody used it.
+#[test]
+fn a_copy_kept_for_unpulled_edits_is_left_alone_until_it_is_used() {
+    let home = tmp("idle-back-off").join(".gate");
+    let c = Copies::new(&home);
+    for id in ["a", "b"] {
+        register(&c, id, None);
+    }
+    let st = queued(&home, one_slot(2), closing(500, 500, 0), Duration::from_secs(60));
+    let (wa, wb) = (up_began(&st, "a"), up_began(&st, "b"));
+    mcp_call(&st, "a", "s-1");
+    mcp_call(&st, "b", "s-1");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!close_pass_as(&st, Arc::new(Unpulled(asked.clone()))), "a, unused longest, is kept");
+    assert_eq!(copy_row(&st, "a")["leftOpen"], "unpulled world: ruins");
+    assert!(close_pass_as(&st, Arc::new(Unpulled(asked.clone()))), "b goes all the same");
+    assert!(wb.exited_within(Duration::from_secs(10).mul_f64(scale())));
+    for _ in 0..5 {
+        assert!(!close_pass_as(&st, Arc::new(Unpulled(asked.clone()))));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "each asked once");
+    mcp_call(&st, "a", "s-1");
+    assert!(copy_row(&st, "a")["leftOpen"].is_null());
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!close_pass_as(&st, Arc::new(Unpulled(asked.clone()))));
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert!(!wa.exited_within(Duration::from_millis(50)));
     drop(st);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

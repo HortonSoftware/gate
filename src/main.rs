@@ -2201,7 +2201,7 @@ fn copies_text(s: &Value) -> String {
     for c in s["copies"].as_array().into_iter().flatten() {
         let state = c["state"].as_str().unwrap_or("?");
         let live = match c["pid"].as_u64() {
-            Some(pid) => format!(" pid {pid}, {} MB, idle {} s", c["ramMb"], c["idleSecs"]),
+            Some(pid) => format!(" pid {pid}, {} MB, idle {} s{}", c["ramMb"], c["idleSecs"], idle_close_words(c)),
             None => String::new(),
         };
         let version = c["version"].as_u64().map(|v| format!(" v{v}")).unwrap_or_default();
@@ -2214,6 +2214,9 @@ fn copies_text(s: &Value) -> String {
         }
         if let Some(line) = sound_line(c) {
             out += &format!("    {line}\n");
+        }
+        if let Some(why) = c["leftOpen"].as_str() {
+            out += &format!("    unused, but left running: {why}. Done with it? gate studio down {}\n", c["id"].as_str().unwrap_or("?"));
         }
         if let Some(by) = serde_json::from_value::<gate::requester::Requester>(c["madeBy"].clone()).ok().filter(|_| c["madeBy"].is_object()) {
             out += &format!("    made by {}\n", by.label());
@@ -2230,6 +2233,14 @@ fn copies_text(s: &Value) -> String {
         }
     }
     out
+}
+
+/// When serve closes a running copy nobody uses (`idleCloseSecs`, null when it doesn't or is older),
+/// and why that is late.
+fn idle_close_words(c: &Value) -> String {
+    let Some(secs) = c["idleCloseSecs"].as_u64() else { return String::new() };
+    let late = if c["mcpSeen"] == false { ", late as gate sees no Studio MCP calls of its session" } else { "" };
+    format!(" (closed at {secs} s{late})")
 }
 
 /// Serve's queue (`queue`: copy starts and `gate test` Studios waiting for a slot or memory),
@@ -5754,6 +5765,24 @@ mod tests {
         assert!(said[0].contains("loud's hidden Studio can be heard") && said[0].contains("it runs from elsewhere") && said[0].contains("gate studio down loud"), "{t}");
         assert!(said[1].contains("asked's") && said[1].contains("--sound"), "{t}");
         assert!(t.contains("    sound: muted\n"), "{t}");
+    }
+
+    /// The copy list says when serve closes an unused copy, why one stays open all the same, and of
+    /// one it closed why and how to get it back. An older serve sends none of it.
+    #[test]
+    fn the_copy_list_says_when_and_why_an_unused_copy_closes() {
+        let s = json!({"budget": {"studios": 3, "maxStudios": 3}, "copies": [
+            {"id": "seen", "state": "up", "pid": 1, "ramMb": 5000, "idleSecs": 12, "idleCloseSecs": 600, "mcpSeen": true, "sourcePlace": 1},
+            {"id": "blind", "state": "up", "pid": 2, "ramMb": 5000, "idleSecs": 700, "idleCloseSecs": 3600, "mcpSeen": false, "leftOpen": "unpulled world: ruins", "sourcePlace": 1},
+            {"id": "older", "state": "up", "pid": 3, "ramMb": 5000, "idleSecs": 7, "sourcePlace": 1},
+            {"id": "gone", "state": "down", "pid": null, "lastKill": "closed as unused: idle 612 s since push, ... gate studio up gone --wait starts it again", "sourcePlace": 1},
+        ]});
+        let t = copies_text(&s);
+        assert!(t.contains("5000 MB, idle 12 s (closed at 600 s)\n") || t.contains("5000 MB, idle 12 s (closed at 600 s)  place"), "{t}");
+        assert!(t.contains("idle 700 s (closed at 3600 s, late as gate sees no Studio MCP calls of its session)"), "{t}");
+        assert!(t.contains("    unused, but left running: unpulled world: ruins. Done with it? gate studio down blind\n"), "{t}");
+        assert!(t.contains("idle 7 s  place"), "{t}");
+        assert!(t.contains("    last stopped: closed as unused: idle 612 s since push") && t.contains("gate studio up gone --wait"), "{t}");
     }
 
     /// `gate copy refresh` rewrites the file itself only when no serve listens: a serve that

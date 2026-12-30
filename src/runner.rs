@@ -677,7 +677,8 @@ pub fn admit_queue(budget: &Budget, copy_studios: usize, room: &Room, needs: &[c
         .collect()
 }
 
-/// When an idle copy may be reclaimed for a waiter (`~/.gate/budget.json` `reclaim*`).
+/// When an idle copy may be stopped (`~/.gate/budget.json` `reclaim*`, `idleCloseSecs`): for a
+/// waiter ([`reclaimable`]), and with nobody waiting ([`closable`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReclaimLimits {
     /// Idle this long (ms) before a copy may be reclaimed; 0 turns reclaim off.
@@ -686,11 +687,13 @@ pub struct ReclaimLimits {
     pub play_idle_ms: u64,
     /// No reclaim within this long of a world job or a plugin-reported edit.
     pub world_quiet_ms: u64,
+    /// Idle this long, a copy is closed though nobody waits for its room; 0 turns that off.
+    pub idle_close_ms: u64,
 }
 
 impl Default for ReclaimLimits {
     fn default() -> Self {
-        ReclaimLimits { linger_ms: 90_000, play_idle_ms: 900_000, world_quiet_ms: 600_000 }
+        ReclaimLimits { linger_ms: 90_000, play_idle_ms: 900_000, world_quiet_ms: 600_000, idle_close_ms: 600_000 }
     }
 }
 
@@ -715,6 +718,34 @@ pub struct Idle {
     pub job_mb: u64,
     /// What it would still grow into (part of `Room::reserve_mb`).
     pub reserve_mb: u64,
+    /// The session that uses it is known to report its Studio MCP calls (`gate touch --hook`), so
+    /// `idle_ms` counts those too.
+    pub mcp_seen: bool,
+}
+
+/// How many times longer a copy stays up with nobody waiting while gate can't tell whether an
+/// agent drives it through Studio MCP alone ([`Idle::mcp_seen`] false).
+pub const UNSEEN_TIMES: u64 = 6;
+
+/// How long copy `c` may go unused before it is closed with nobody waiting (ms): `idle_close_ms`,
+/// for a play nobody works in `play_idle_ms` when that is longer, and [`UNSEEN_TIMES`]
+/// `idle_close_ms` at least while its Studio MCP calls can't be seen. None: never.
+pub fn idle_close_after(cfg: &ReclaimLimits, playing: bool, mcp_seen: bool) -> Option<u64> {
+    let base = Some(cfg.idle_close_ms).filter(|n| *n > 0)?;
+    let play = if playing { cfg.play_idle_ms } else { 0 };
+    let unseen = if mcp_seen { 0 } else { base.saturating_mul(UNSEEN_TIMES) };
+    Some(base.max(play).max(unseen))
+}
+
+/// Whether `c` may be closed though nobody waits: [`reclaimable`]'s rule with the longer time of
+/// [`idle_close_after`] (reclaim itself may be off).
+pub fn closable(cfg: &ReclaimLimits, c: &Idle) -> bool {
+    idle_close_after(cfg, c.playing, c.mcp_seen).is_some_and(|ms| reclaimable(&ReclaimLimits { linger_ms: ms, play_idle_ms: ms, ..*cfg }, c))
+}
+
+/// How long `c` has gone unused, as both rules count it: a play by its last work.
+pub fn unused_ms(c: &Idle) -> u64 {
+    if c.playing { c.worked_ms } else { c.idle_ms }
 }
 
 /// Whether `c` may be reclaimed at all under `cfg` (not which, nor how many).
@@ -739,7 +770,7 @@ pub fn reclaim(cfg: &ReclaimLimits, budget: &Budget, copy_studios: usize, room: 
         return vec![];
     }
     let mut cands: Vec<&Idle> = idle.iter().filter(|c| reclaimable(cfg, c)).collect();
-    cands.sort_by_key(|c| (std::cmp::Reverse(if c.playing { c.worked_ms } else { c.idle_ms }), c.seq));
+    cands.sort_by_key(|c| (std::cmp::Reverse(unused_ms(c)), c.seq));
     let need = room.per_studio_mb + room.keep_free_mb;
     let fits = |k: usize, freed: u64, reserve_back: u64| {
         let slot = blocked == Need::Test || budget.max_studios.saturating_sub(copy_studios.saturating_sub(k)) > 0;
@@ -2291,11 +2322,11 @@ mod tests {
 
     /// Limits in the same units as the tests' numbers (the defaults are in ms).
     fn qcfg() -> ReclaimLimits {
-        ReclaimLimits { linger_ms: 90, play_idle_ms: 900, world_quiet_ms: 600 }
+        ReclaimLimits { linger_ms: 90, play_idle_ms: 900, world_quiet_ms: 600, idle_close_ms: 600 }
     }
 
     fn idle(id: &str, seq: u64, idle_ms: u64) -> Idle {
-        Idle { id: id.into(), seq, idle_ms, worked_ms: idle_ms, playing: false, test_processes: 0, world_ms: None, job_mb: 4000, reserve_mb: 0 }
+        Idle { id: id.into(), seq, idle_ms, worked_ms: idle_ms, playing: false, test_processes: 0, world_ms: None, job_mb: 4000, reserve_mb: 0, mcp_seen: true }
     }
 
     #[test]
@@ -2338,6 +2369,27 @@ mod tests {
         p.worked_ms = 900;
         assert!(reclaimable(&cfg, &p));
         assert_eq!(reclaim(&cfg, &qbudget(), 3, &qroom(0), Need::Copy, "slot", &[p, idle("q", 2, 100)]), ["p"], "worked time ranks a stale play");
+    }
+
+    #[test]
+    fn an_unused_copy_closes_after_its_time_with_nobody_waiting() {
+        let cfg = qcfg();
+        assert!(!closable(&cfg, &idle("a", 1, 599)) && closable(&cfg, &idle("a", 1, 600)));
+        // a play counts by its last work, up to the play limit
+        let play = |worked_ms| Idle { playing: true, idle_ms: 0, worked_ms, ..idle("p", 1, 0) };
+        assert!(!closable(&cfg, &play(899)) && closable(&cfg, &play(900)));
+        // Studio MCP calls gate can't see: six times as long, plays too
+        let blind = |c: Idle| Idle { mcp_seen: false, ..c };
+        assert!(!closable(&cfg, &blind(idle("b", 1, 3599))) && closable(&cfg, &blind(idle("b", 1, 3600))));
+        assert!(!closable(&cfg, &blind(play(3599))) && closable(&cfg, &blind(play(3600))));
+        // a multiplayer test, and world work or edits within the quiet time
+        assert!(!closable(&cfg, &Idle { test_processes: 1, ..idle("m", 1, 9000) }));
+        assert!(!closable(&cfg, &Idle { world_ms: Some(599), ..idle("w", 1, 9000) }));
+        // its own switch, whatever reclaim's is
+        assert!(!closable(&ReclaimLimits { idle_close_ms: 0, ..cfg }, &idle("a", 1, 90_000)));
+        assert!(closable(&ReclaimLimits { linger_ms: 0, ..cfg }, &idle("a", 1, 600)));
+        // a play is never closed sooner than a copy that is only open
+        assert_eq!(idle_close_after(&ReclaimLimits { idle_close_ms: 1000, ..cfg }, true, true), Some(1000));
     }
 
     #[test]

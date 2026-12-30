@@ -1290,7 +1290,7 @@ struct CopyView {
     test: bool,
     /// It has no Studio because Studio is signed out: why (`Studios::signed_out`).
     signed_out: Option<String>,
-    /// It is down because a reclaim stopped it for a waiter: the `lastKill` text.
+    /// It is down because a reclaim stopped it for a waiter, or as unused: the `lastKill` text.
     reclaimed: Option<String>,
 }
 
@@ -2170,7 +2170,7 @@ pub fn covers(claim: &str, path: &str) -> bool {
 /// Why a job can't start in copy `id` while a reclaim round holds it (its world check, or its
 /// stop).
 fn reclaiming_words(id: &str) -> String {
-    format!("copy {id} is being checked by a reclaim (idle while others waited); this request counts as use, so it stays up unless its stop had begun: run it again in a moment (if it went down, gate studio up {id} --wait starts it again)")
+    format!("copy {id} is being checked by a reclaim (it looked unused); this request counts as use, so it stays up unless its stop had begun: run it again in a moment (if it went down, gate studio up {id} --wait starts it again)")
 }
 
 /// The project a copy's first push delivers: the one `gate copy new` recorded, else
@@ -2788,6 +2788,7 @@ impl Gate {
     /// [`Gate::touched`] noting who asked.
     fn touched_by(&self, target: &Target, what: &'static str, by: Option<&crate::requester::Requester>) {
         if let (Some(id), Some(st)) = (target.copy(), &self.studios) {
+            st.used_by(id, by);
             st.touch_by(id, what, by.map(crate::requester::Requester::label));
         }
     }
@@ -5070,7 +5071,10 @@ pub fn serve(server: tiny_http::Server, gate: Arc<Mutex<Gate>>, stop: Arc<Atomic
                         // its stops run on a thread of their own too: never a sleep here
                         std::thread::spawn(move || {
                             let _flag = flag;
-                            let _ = st.reclaim_round(reclaim);
+                            // who waits comes first; else a copy nobody uses may be closed
+                            if st.reclaim_round(reclaim.clone()).is_none() {
+                                let _ = st.idle_close_round(reclaim);
+                            }
                         });
                     }
                 }

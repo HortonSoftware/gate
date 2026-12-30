@@ -50,9 +50,9 @@
 //!   without the serve's lock held, so a slow git never stalls the plugins.
 //! - `GET  /gate/push?id=N` -> the job's state and per-op results. The last 32 finished jobs stay
 //!   readable after later pushes.
-//! - Every report of a push, planned or made, carries `studioEdits` (`deliver::StudioEdit`; later,
-//!   with no protocol bump): the scripts among `unchanged` that somebody edited in Studio. The CLI
-//!   reads a report without it, from an older serve, as an empty list.
+//! - Every report of a push, planned or made, carries `studioEdits` (`deliver::StudioEdit`; since
+//!   1.14.0, with no protocol bump): the scripts among `unchanged` that somebody edited in Studio.
+//!   The CLI reads a report without it, from an older serve, as an empty list.
 //! - `GET  /gate/outbox?session=S` (plugin, polled) -> `{job, ops}` once per queued job for S's place.
 //! - `POST /gate/applied` `{session, job, results:[{ok, reason?}]}` (plugin) -> closes the job.
 //!   A job that gate gave up on (no report within 120 s, or Studio reconnected) still takes its

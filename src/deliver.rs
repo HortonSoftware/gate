@@ -555,7 +555,7 @@ pub fn parse_land_stamp(v: &str) -> Option<(&str, &str)> {
 pub struct PushOpts {
     /// Replace scripts gate didn't write (first push into a place another tool synced).
     pub adopt: bool,
-    /// Replace Studio edits instead of merging or refusing.
+    /// Write over every edit made in Studio, also one a plain push would merge or leave as it is.
     pub force: bool,
     /// Take over a property key gate has no base for yet (`expect any`), whatever Studio holds,
     /// on an instance that may already exist: a service, `Workspace.Terrain` ([`SINGLETONS`]),

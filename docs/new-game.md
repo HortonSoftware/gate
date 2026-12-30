@@ -218,7 +218,7 @@ People can still build live in the shared place. gate merges their edits with th
 ## Rules that keep the game safe
 
 - **Never save or publish a copy,** or save it over the real place. Never save the shared place from an agent either.
-- **Only `main` lands.** Never edit scripts in Studio: the next land overwrites them.
+- **Only `main` lands.** Never edit scripts in Studio: `main` doesn't get such an edit, and every land names it or is refused over it.
 - **Agents use only their own copy's Studio** through Studio MCP, never the shared place's.
 - **A refused land wrote nothing.** Read its message, and ask the person before any flag that overrides a guard: `gate land --force`, `--partial`, `--take-ours` or `--replace`, and `gate push --shared --force` or `--adopt`.
 - **Never `Player:Kick()`** in a test: it pops a modal on the person's screen.

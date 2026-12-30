@@ -188,6 +188,15 @@ cd games/harbour && gate land                      # builds the game and deliver
 
 Make a copy for what a test can't tell: how the game looks, sounds and feels, and to build its world. Build first: `blood run -- build` at the top of the repo. Then in `games/harbour`: `gate copy new --id <task>` and `gate studio up <task> --wait`, and a `gate push` after each further build.
 
+The tests play in the place as text. Once the world is in git ("Building the world in git" below), gate writes that text from its files, beside the project file, and the game's tests know it as `PLACED` (`lib/GUIDE.md`, "Into Roblox"):
+
+```sh
+cd games/harbour
+gate world tree --out place.txt                    # again after each `gate world pull`, and commit it with the units
+```
+
+It has a line for whatever has a tag or an attribute, does something or marks a spot, and counts the rest. `git diff place.txt` shows what moved. A TypeScript or a Luau game can keep one too, for its own checks.
+
 `<task>` is 1-40 lowercase letters, digits and `-`, starting and ending with a letter or digit, and not starting with `test-` (gate keeps those for `gate test`).
 
 **Without Hearth:** the skill's "Without Hearth" paragraph says which steps to skip (card threads, `hand_in`, the play lock). Its "One game's own rules" belong to the games they name; put your own game's rules in your repo's `AGENTS.md` or `CLAUDE.md`.
@@ -200,6 +209,7 @@ Models and buildings can live in git as world units, built in a copy and landed 
 gate world add Workspace.Map.Harbor   # declare a unit and pull it from your copy
 gate world pull                       # after more edits in the copy
 gate world diff                       # what changed, in words
+gate world tree                       # what stands in the place, as text
 ```
 
 People can still build live in the shared place. gate merges their edits with the unit per property and refuses a real clash.

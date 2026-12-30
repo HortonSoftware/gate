@@ -219,6 +219,7 @@ Parts and models can live in git as world units: one `world/units/<id>.rbxm` fil
 gate world add Workspace.Map.Harbor   # declare a unit and pull it from your copy
 gate world pull                       # after more edits in the copy
 gate world diff                       # what changed, in words
+gate world tree                       # what stands in the place, as text (--out place.txt keeps it)
 ```
 
 Add `"gate": {"world": "world"}` to the project file. `git diff` shows units as text. `gate land` lands every unit that changed, merged per property with live edits in the shared place. A property changed both in `main` and live is a clash, and the land is refused. See "World" and "World lands" in [docs/agents.md](docs/agents.md).

@@ -32,6 +32,30 @@ impl Out {
     }
 }
 
+/// `gate world tree`: what stands in the place, as text. It only reads files of the worktree. With
+/// `file` it goes there, and only when it differs from what is there, so a build that calls it every
+/// time touches nothing for nothing.
+pub fn tree(project: &Path, units: &[String], all: bool, file: Option<&Path>) -> Out {
+    let o = match super::outline::read(project, units, all) {
+        Ok(o) => o,
+        Err(e) => return Out::err(1, e),
+    };
+    let (mut text, mut written) = (o.text.clone(), false);
+    if let Some(f) = file {
+        // git may have checked it out with CRLF
+        let same = std::fs::read_to_string(f).is_ok_and(|t| t.replace("\r\n", "\n") == o.text);
+        written = !same;
+        if !same {
+            if let Err(e) = std::fs::write(f, &o.text) {
+                return Out::err(1, format!("write {}: {e}; give --out a file in a folder that is there", f.display()));
+            }
+        }
+        let how = if same { "is up to date" } else { "written" };
+        text = format!("{} {how}: {} instances, {} more only counted\n", f.display(), o.lines, o.left_out);
+    }
+    Out { code: 0, v: json!({"units": o.units, "lines": o.lines, "leftOut": o.left_out, "text": o.text, "out": file.map(|f| f.display().to_string()), "written": written, "exitCode": 0}), text }
+}
+
 /// Where a command runs.
 pub struct Ctx {
     pub port: u16,

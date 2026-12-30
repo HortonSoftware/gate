@@ -18,8 +18,9 @@
 //! likely ignores junctions a non-admin user made. A reparse point inside Studio's own version
 //! folder is never followed: the folder is refused, and no muted Studio starts.
 //!
-//! The folder is made under `.new-<version>-<pid>`, then renamed into place. Beside it gate
-//! writes [`NOTES`] (source, counts) and [`MADE`] (every folder and file it made, one per line).
+//! The folder is made under `.new-<version>-<pid>`, then renamed into place (tried again for up to
+//! [`MOVE_WAIT`] while Windows refuses it: a virus scanner or the search indexer may still have one
+//! of the new files open). Beside it gate writes [`NOTES`] (source, counts) and [`MADE`] (every folder and file it made, one per line).
 //! A start checks only the notes and a few paths ([`still_good`]), never the 20,000 files: among
 //! them how many entries Studio's folder and each of its top-level folders hold, so a folder made
 //! while Roblox was still extracting is made again. Nor is one made from a Studio folder changed in
@@ -44,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// One make or prune at a time in this process: two starts at once must not build the same
 /// `.new-` folder, nor a prune take one being built.
@@ -195,6 +196,9 @@ fn skipped(name: &str) -> bool {
 /// start is refused until then and a later one makes gate's.
 pub const QUIET: Duration = Duration::from_secs(60);
 
+/// How long a refused move of the finished folder into place is tried again ([`held`]).
+const MOVE_WAIT: Duration = Duration::from_secs(5);
+
 /// How many folders of one version may stand side by side: more means old Studios keep them all.
 const BESIDE: u32 = 5;
 
@@ -225,6 +229,17 @@ fn ready_in(dirs: &[PathBuf], source: &Path, exe_name: &str) -> Option<Ready> {
 /// zero in tests): a folder or file in Studio's folder changed more recently than that refuses the
 /// make (Roblox may still be extracting).
 pub fn prepare(exe: &Path, root: &Path, quiet: Duration) -> Result<Ready, String> {
+    prepare_with(exe, root, quiet, MOVE_WAIT, |from, to| std::fs::rename(from, to))
+}
+
+/// [`prepare`], with the move into place and how long a refused one is tried again as arguments.
+fn prepare_with(
+    exe: &Path,
+    root: &Path,
+    quiet: Duration,
+    move_wait: Duration,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Ready, String> {
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     if !cfg!(windows) {
         return Err("gate's own Studio folder is made only on Windows".into());
@@ -301,13 +316,19 @@ pub fn prepare(exe: &Path, root: &Path, quiet: Duration) -> Result<Ready, String
         let left = remove_made(&tmp, &made).err().map(|l| format!(" (and {l})")).unwrap_or_default();
         return Err(format!("couldn't make gate's Studio folder from {}: {e}{left}", source.display()));
     }
-    if let Err(e) = std::fs::rename(&tmp, &dir) {
-        let _ = remove_made(&tmp, &made);
+    let give_up = Instant::now() + move_wait;
+    let mut pause = Duration::from_millis(50);
+    while let Err(e) = rename(&tmp, &dir) {
         // Another start made it meanwhile: use that one.
-        if let Some(theirs) = ready_in(&dirs, source, &exe_name) {
-            return Ok(theirs);
+        let theirs = ready_in(&dirs, source, &exe_name);
+        let left = give_up.saturating_duration_since(Instant::now());
+        if theirs.is_none() && held(&e) && !left.is_zero() {
+            std::thread::sleep(pause.min(left));
+            pause = (pause * 2).min(Duration::from_millis(500));
+            continue;
         }
-        return Err(format!("couldn't move {} to {}: {e}", tmp.display(), dir.display()));
+        let _ = remove_made(&tmp, &made);
+        return theirs.ok_or_else(|| format!("couldn't move {} to {}: {e}", tmp.display(), dir.display()));
     }
     Ok(Ready { exe: dir.join(&exe_name), dir, made: true, copied })
 }
@@ -509,6 +530,12 @@ fn fill(dir: &Path, source: &Path, rel: &str, made: &mut Made, copied: &mut bool
 /// `ERROR_NOT_SAME_DEVICE`: a hard link across drives.
 fn other_drive(e: &std::io::Error) -> bool {
     e.raw_os_error() == Some(17)
+}
+
+/// `ERROR_ACCESS_DENIED` or `ERROR_SHARING_VIOLATION`: how Windows refuses to move a folder while
+/// another program has something in it open, which may be over in a moment.
+fn held(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1288,6 +1315,91 @@ mod tests {
         // a file it replaced (a new file: gate's link still holds the old one)
         std::fs::write(r.dir.join("content").join("late.txt"), b"old one").unwrap();
         assert!(check(&r.dir).unwrap_err().contains("late.txt changed"));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// A file of the new folder is open in "another program" for the first two tries: Windows
+    /// itself refuses those, and the third puts the folder in place.
+    #[test]
+    fn a_move_windows_refuses_for_a_moment_is_tried_again() {
+        let t = scratch("move-clears");
+        let exe = studio(&t, "version-abc");
+        let root = t.join("studio-win");
+        let (mut open, mut refused) = (None, vec![]);
+        let r = prepare_with(&exe, &root, Duration::ZERO, Duration::from_secs(60), |from, to| {
+            if refused.is_empty() {
+                open = Some(std::fs::File::open(from.join("AppSettings.xml")).unwrap());
+            } else if refused.len() == 2 {
+                open = None;
+            }
+            std::fs::rename(from, to).inspect_err(|e| refused.push(e.raw_os_error()))
+        })
+        .unwrap();
+        assert_eq!(refused, [Some(5), Some(5)], "Windows refused while the file was open");
+        assert!(r.made);
+        assert_eq!(r.dir, root.join("version-abc"));
+        check(&r.dir).unwrap();
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "only the finished folder");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_move_that_stays_refused_fails_after_its_time_and_leaves_nothing() {
+        let t = scratch("move-stays");
+        let exe = studio(&t, "version-abc");
+        let root = t.join("studio-win");
+        let wait = Duration::from_millis(300);
+        let (mut open, mut tries, began) = (None, 0, Instant::now());
+        let e = prepare_with(&exe, &root, Duration::ZERO, wait, |from, to| {
+            tries += 1;
+            open.get_or_insert_with(|| std::fs::File::open(from.join("AppSettings.xml")).unwrap());
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        assert!(tries > 1 && began.elapsed() >= wait, "{tries} tries in {:?}", began.elapsed());
+        let tmp = root.join(format!(".new-version-abc-{}", std::process::id()));
+        let start = format!("couldn't move {} to {}: ", tmp.display(), root.join("version-abc").display());
+        assert!(e.starts_with(&start) && e.ends_with("(os error 5)"), "{e}");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing half made, the file still open");
+        assert_eq!(std::fs::read(exe.with_file_name("AppSettings.xml")).unwrap(), b"<Settings/>");
+        drop(open);
+        assert!(prepare(&exe, &root).unwrap().made, "the next start makes it");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// A sharing violation is tried again too; any other error fails at the first try.
+    #[test]
+    fn only_a_refused_move_is_tried_again() {
+        for (code, want) in [(32, 2), (3, 1), (17, 1), (112, 1)] {
+            let t = scratch("move-other");
+            let exe = studio(&t, "version-abc");
+            let root = t.join("studio-win");
+            let mut tries = 0;
+            let r = prepare_with(&exe, &root, Duration::ZERO, Duration::from_secs(60), |from, to| {
+                tries += 1;
+                if tries == 1 { Err(std::io::Error::from_raw_os_error(code)) } else { std::fs::rename(from, to) }
+            });
+            assert_eq!((tries, r.is_ok()), (want, want == 2), "os error {code}: {r:?}");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), want - 1, "os error {code}");
+            let _ = std::fs::remove_dir_all(&t);
+        }
+    }
+
+    #[test]
+    fn a_folder_another_start_put_there_during_the_move_is_used_at_once() {
+        let t = scratch("move-theirs");
+        let exe = studio(&t, "version-abc");
+        let root = t.join("studio-win");
+        let mut tries = 0;
+        let r = prepare_with(&exe, &root, Duration::ZERO, Duration::from_secs(60), |from, to| {
+            tries += 1;
+            std::fs::rename(from, to).unwrap(); // stands in for the other start's
+            Err(std::io::Error::from_raw_os_error(5))
+        })
+        .unwrap();
+        assert_eq!((tries, r.made), (1, false));
+        assert_eq!(r.dir, root.join("version-abc"));
+        check(&r.dir).unwrap();
         let _ = std::fs::remove_dir_all(&t);
     }
 

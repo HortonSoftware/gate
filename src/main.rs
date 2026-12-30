@@ -151,7 +151,9 @@ enum Cmd {
         /// Replace scripts gate didn't write, such as ones an earlier Rojo sync left.
         #[arg(long)]
         adopt: bool,
-        /// Replace Studio edits instead of merging or refusing. Loses those edits: only with
+        /// Overwrite all scripts of the project that were edited in Studio, not only the ones a
+        /// plain push refuses: also those it would merge or leave as edited. The same goes for
+        /// values, models and tables. Those edits are lost: look at --dry-run first, and only with
         /// the person's yes.
         #[arg(long)]
         force: bool,
@@ -3919,7 +3921,7 @@ fn push_text(r: &Value, took: Duration) -> String {
         out += &format!("  {} {t}\n", if dry { "would take over" } else { "took over" });
     }
     if !refused.is_empty() {
-        out += "  Refused scripts keep Studio's text, refused instances Studio's values. Take Studio's edit into the project (see the mirror, branch studio/<placeId>), build and push again; --force overwrites Studio and needs the person's yes.\n";
+        out += "  Refused scripts keep Studio's text, refused instances Studio's values. Take Studio's edit into the project (see the mirror, branch studio/<placeId>), build and push again; gate push --force writes the whole project over what was edited in Studio, not only over these, and needs the person's yes.\n";
     }
     out += &studio_edits_text(r);
     out

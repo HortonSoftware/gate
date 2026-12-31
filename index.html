@@ -7,7 +7,7 @@
   <title>gate: your Roblox code in git, delivered into live Team Create places</title>
   <meta name="description" content="gate is an open-source Rojo replacement for live Team Create places. Each AI agent works in its own hidden copy of the place, and gate land delivers your main branch, code and world, into the shared place, merged with what people edited live in Studio.">
   <meta name="theme-color" content="#181b20">
-  <link rel="canonical" href="https://stephenshorton.github.io/gate/">
+  <link rel="canonical" href="https://hortonsoftware.github.io/gate/">
   <link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="site.css">
@@ -16,15 +16,15 @@
   <meta property="og:site_name" content="gate">
   <meta property="og:title" content="gate: your Roblox code in git, delivered into live Team Create places">
   <meta property="og:description" content="Land a roblox-ts or Luau project into a live Team Create place without overwriting anyone. Agents get hidden copies of the place, Studio edits are merged, real clashes refused.">
-  <meta property="og:url" content="https://stephenshorton.github.io/gate/">
-  <meta property="og:image" content="https://stephenshorton.github.io/gate/og-image.png">
+  <meta property="og:url" content="https://hortonsoftware.github.io/gate/">
+  <meta property="og:image" content="https://hortonsoftware.github.io/gate/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The gate logo, a torii gateway with a glowing code symbol passing through it, beside the name gate and its tagline.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="gate: your Roblox code in git, delivered into live Team Create places">
   <meta name="twitter:description" content="Land a roblox-ts or Luau project into a live Team Create place without overwriting anyone.">
-  <meta name="twitter:image" content="https://stephenshorton.github.io/gate/og-image.png">
+  <meta name="twitter:image" content="https://hortonsoftware.github.io/gate/og-image.png">
 
   <script src="site.js" defer></script>
 </head>
@@ -59,7 +59,7 @@
         <li><a href="#how">How it works</a></li>
         <li><a href="#start">Quick start</a></li>
         <li><a href="#agents">For agents</a></li>
-        <li><a href="https://github.com/StephenSHorton/gate">GitHub</a></li>
+        <li><a href="https://github.com/HortonSoftware/gate">GitHub</a></li>
       </ul>
     </nav>
   </header>
@@ -72,7 +72,7 @@
         <p class="lede">An open-source Rojo replacement, now 1.0. Each AI agent works in its own hidden copy of the place. People keep editing the shared place in Studio, and <code>gate land</code> merges your <code>main</code> branch into it, code and world.</p>
         <div class="actions">
           <div class="snippet">
-            <pre><code id="hero-install"><span class="prompt" aria-hidden="true">$ </span>rokit add StephenSHorton/gate</code></pre>
+            <pre><code id="hero-install"><span class="prompt" aria-hidden="true">$ </span>rokit add HortonSoftware/gate</code></pre>
             <span class="copy">
               <button type="button" class="copy-button" command="--copy" commandfor="hero-install" aria-label="Copy install command">
                 <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
@@ -81,7 +81,7 @@
               <span class="tip" role="status"></span>
             </span>
           </div>
-          <a class="button" href="https://github.com/StephenSHorton/gate">
+          <a class="button" href="https://github.com/HortonSoftware/gate">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
             Source on GitHub
           </a>
@@ -230,10 +230,10 @@
         <ol class="quick">
           <li>
             <h3>Install gate</h3>
-            <p>With <a href="https://github.com/rojo-rbx/rokit">rokit</a>, run <code>rokit add StephenSHorton/gate</code>, or add this to your project’s <code>rokit.toml</code> and install:</p>
+            <p>With <a href="https://github.com/rojo-rbx/rokit">rokit</a>, run <code>rokit add HortonSoftware/gate</code>, or add this to your project’s <code>rokit.toml</code> and install:</p>
             <div class="snippet">
               <pre><code id="qs-rokit">[tools]
-gate = "StephenSHorton/gate@1.9.0"</code></pre>
+gate = "HortonSoftware/gate@1.14.0"</code></pre>
               <span class="copy">
                 <button type="button" class="copy-button" command="--copy" commandfor="qs-rokit" aria-label="Copy rokit.toml entry">
                   <svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
@@ -252,7 +252,7 @@ gate = "StephenSHorton/gate@1.9.0"</code></pre>
                 <span class="tip" role="status"></span>
               </span>
             </div>
-            <p>Or download the Windows or Mac zip from the <a href="https://github.com/StephenSHorton/gate/releases/latest">latest release</a>, or build it with Cargo: <code class="long">cargo install --git https://github.com/StephenSHorton/gate gate</code>. Check it with <code>gate --version</code>.</p>
+            <p>Or download the Windows or Mac zip from the <a href="https://github.com/HortonSoftware/gate/releases/latest">latest release</a>, or build it with Cargo: <code class="long">cargo install --git https://github.com/HortonSoftware/gate gate</code>. Check it with <code>gate --version</code>.</p>
           </li>
           <li>
             <h3>Sign in with Roblox</h3>
@@ -358,7 +358,7 @@ gate land           # every land after that</code></pre>
           <h2 id="agents-title">An agent can drive it end to end.</h2>
           <p class="section-intro">Commands, exit codes, JSON shapes and what to do about a refusal are written down in one page for AI agents. <code>gate skill install</code> gives Claude Code the <code>roblox-gate</code> skill: copies, tests, landing and working beside other agents.</p>
           <div class="actions">
-            <a class="button" href="https://github.com/StephenSHorton/gate/blob/main/docs/agents.md">Read docs/agents.md</a>
+            <a class="button" href="https://github.com/HortonSoftware/gate/blob/main/docs/agents.md">Read docs/agents.md</a>
           </div>
         </div>
         <dl>
@@ -413,10 +413,10 @@ gate land           # every land after that</code></pre>
   <footer class="site-foot">
     <div class="wrap">
       <ul>
-        <li><a href="https://github.com/StephenSHorton/gate/blob/main/LICENSE">MIT license</a></li>
+        <li><a href="https://github.com/HortonSoftware/gate/blob/main/LICENSE">MIT license</a></li>
         <li><a href="privacy.html">Privacy</a></li>
         <li><a href="terms.html">Terms</a></li>
-        <li><a href="https://github.com/StephenSHorton/gate">GitHub</a></li>
+        <li><a href="https://github.com/HortonSoftware/gate">GitHub</a></li>
       </ul>
       <p>gate is an independent open-source project, not affiliated with, made, endorsed or supported by Roblox Corporation.</p>
     </div>

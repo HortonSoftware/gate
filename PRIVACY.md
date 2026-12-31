@@ -28,4 +28,4 @@ Run `gate logout`, or remove gate's access from your Roblox account settings (Se
 
 ## Contact
 
-Open an issue at https://github.com/StephenSHorton/gate/issues.
+Open an issue at https://github.com/HortonSoftware/gate/issues.

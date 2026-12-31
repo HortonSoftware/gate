@@ -23,7 +23,7 @@ Your Roblox code in git, delivered into live Team Create places without overwrit
 
 ## 1. Install
 
-Download the zip for your computer from the [latest release](https://github.com/StephenSHorton/gate/releases/latest):
+Download the zip for your computer from the [latest release](https://github.com/HortonSoftware/gate/releases/latest):
 
 | Computer | File |
 |---|---|
@@ -36,7 +36,7 @@ Unzip it and put `gate` (`gate.exe` on Windows) in a folder on your `PATH`. Keep
 Or build it from source with Rust:
 
 ```sh
-cargo install --git https://github.com/StephenSHorton/gate gate
+cargo install --git https://github.com/HortonSoftware/gate gate
 ```
 
 Check it with `gate --version`.

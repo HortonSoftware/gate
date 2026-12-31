@@ -8,4 +8,4 @@ gate is free, open-source software under the [MIT license](LICENSE). By using it
 - **Not affiliated with Roblox.** gate is an independent project, not made, endorsed or supported by Roblox Corporation.
 - **Changes.** These terms may change with new versions; the current text is always in this file.
 
-Questions: https://github.com/StephenSHorton/gate/issues
+Questions: https://github.com/HortonSoftware/gate/issues

@@ -25,7 +25,7 @@ For a game with several places (a lobby and a match, say), add each place to the
 
 ## 2. Install gate (person, once per computer)
 
-Download the zip for your computer from the [latest release](https://github.com/StephenSHorton/gate/releases/latest), unzip it, and put `gate` (`gate.exe` and `gate-view.exe` on Windows) in a folder on your `PATH`. Then:
+Download the zip for your computer from the [latest release](https://github.com/HortonSoftware/gate/releases/latest), unzip it, and put `gate` (`gate.exe` and `gate-view.exe` on Windows) in a folder on your `PATH`. Then:
 
 ```sh
 gate --version
